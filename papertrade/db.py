@@ -7,7 +7,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -113,9 +113,13 @@ CREATE TABLE IF NOT EXISTS decisions (
     latency_ms      REAL,
     cost_usd        REAL,
     status          TEXT NOT NULL,         -- 'ok' | 'hold_invalid_output' | 'hold_error' | 'halted'
-    proposal        TEXT NOT NULL,         -- JSON target weights as proposed
-    approved        TEXT NOT NULL,         -- JSON target weights after the risk engine
+    note            TEXT,
+    proposal        TEXT NOT NULL,         -- JSON: the Proposal as returned by the strategy
+    risk_state      TEXT NOT NULL,         -- JSON: exact account state the risk engine saw
+    approved        TEXT NOT NULL,         -- JSON: the RiskDecision (weights, trades, interventions)
     altered_by_risk INTEGER NOT NULL DEFAULT 0,
+    equity          REAL NOT NULL,         -- account equity used to size orders
+    turnover        REAL NOT NULL DEFAULT 0,
     created_at      TEXT NOT NULL,
     UNIQUE (strategy, trading_date)
 );
@@ -164,8 +168,17 @@ CREATE TABLE IF NOT EXISTS accounts (
     halted       INTEGER NOT NULL DEFAULT 0,
     halted_at    TEXT,
     halt_reason  TEXT,
+    ca_through   TEXT NOT NULL,            -- corporate actions are applied up to this ex-date
     created_at   TEXT NOT NULL,
     updated_at   TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS account_events (
+    id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts       TEXT NOT NULL,
+    strategy TEXT NOT NULL,
+    event    TEXT NOT NULL,                -- 'created' | 'kill_switch' | 'kill_switch_reset'
+    detail   TEXT
 );
 
 CREATE TABLE IF NOT EXISTS orders (
@@ -177,9 +190,11 @@ CREATE TABLE IF NOT EXISTS orders (
     side          TEXT NOT NULL CHECK (side IN ('buy', 'sell')),
     qty           REAL NOT NULL CHECK (qty > 0),
     ref_price     REAL NOT NULL,           -- price used to size the order
+    notional      REAL NOT NULL,           -- qty * ref_price
     target_weight REAL NOT NULL,
     eligible_at   TEXT NOT NULL,           -- earliest bar start that may fill this order
     status        TEXT NOT NULL CHECK (status IN ('queued', 'filled', 'expired')),
+    note          TEXT,
     created_at    TEXT NOT NULL,
     updated_at    TEXT NOT NULL,
     UNIQUE (decision_id, symbol)
@@ -280,7 +295,7 @@ CREATE TABLE IF NOT EXISTS errors (
 
 TABLES = (
     "meta", "calendar", "bars", "news", "news_symbols", "corporate_actions", "snapshots",
-    "decisions", "llm_calls", "risk_interventions", "accounts", "orders", "fills", "positions",
+    "decisions", "llm_calls", "risk_interventions", "accounts", "account_events", "orders", "fills", "positions",
     "position_marks", "ca_applied", "equity_curve", "job_runs", "errors",
 )  # fmt: skip
 

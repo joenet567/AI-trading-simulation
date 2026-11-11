@@ -1,17 +1,18 @@
 """Command-line entry point: ``python -m papertrade <command>``.
 
-Milestone 1 commands: check, init-db, ingest, snapshot. The trading jobs (decide, settle,
-mark, report, replay, reset-killswitch, dry-run) are added in later milestones.
+Every command loads the configuration first, so every command refuses to start with a
+non-paper Alpaca URL. The ``report`` command and the scheduler arrive in later milestones.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import sys
 import traceback
-from collections.abc import Sequence
-from datetime import date, datetime
+from collections.abc import Callable, Sequence
+from datetime import date, datetime, timedelta
 
 from .config import ConfigError, Runtime, load_runtime
 from .db import open_db
@@ -28,15 +29,26 @@ def _load(args: argparse.Namespace) -> Runtime:
     return runtime
 
 
+def _trading_date(args: argparse.Namespace) -> date | None:
+    return date.fromisoformat(args.date) if getattr(args, "date", None) else None
+
+
+# --------------------------------------------------------------------------- setup and data
+
+
 def cmd_check(args: argparse.Namespace) -> int:
+    from .strategies import build_strategies
+
     runtime = _load(args)
     s = runtime.settings
+    strategies = build_strategies(s)
     print("Configuration OK (paper trading only).")
     print(f"  alpaca endpoint : {s.alpaca.base_url}  feed={s.alpaca.feed}")
     print(f"  database        : {runtime.db_path}")
     print(f"  universe ({len(s.universe)})   : {', '.join(s.universe)}")
     print(f"  market symbol   : {s.market_symbol}")
     print(f"  job times (ET)  : decide {s.schedule.decide_time}, settle {s.schedule.settle_time}, mark {s.schedule.mark_time}")
+    print(f"  strategies ({len(strategies)}) : {', '.join(st.name for st in strategies)}")
     print(f"  secrets present : {', '.join(runtime.secrets.names()) or '(none)'}  (values hidden)")
     return 0
 
@@ -66,9 +78,8 @@ def cmd_ingest(args: argparse.Namespace) -> int:
 
 def cmd_snapshot(args: argparse.Namespace) -> int:
     """Print the snapshot an all-cash account would see. Reads the database only."""
-    import json
-
-    from .features import SnapshotFlags, all_cash_portfolio, build_snapshot
+    from .config import SnapshotFlags
+    from .features import all_cash_portfolio, build_snapshot
 
     runtime = _load(args)
     settings = runtime.settings
@@ -95,6 +106,119 @@ def cmd_snapshot(args: argparse.Namespace) -> int:
     return 0
 
 
+# --------------------------------------------------------------------------- daily jobs
+
+
+def _run_job(args: argparse.Namespace, job_name: str) -> int:
+    from . import jobs
+    from .data.alpaca_source import AlpacaSource
+    from .strategies import build_strategies
+
+    runtime = _load(args)
+    conn = open_db(runtime.db_path)
+    try:
+        ctx = jobs.Context(runtime.settings, conn, AlpacaSource(runtime), build_strategies(runtime.settings))
+        errors_before = conn.execute("SELECT COALESCE(MAX(id), 0) FROM errors").fetchone()[0]
+        job: Callable[..., jobs.JobResult] = {"decide": jobs.run_decide, "settle": jobs.run_settle, "mark": jobs.run_mark}[job_name]
+        result = job(ctx, utcnow(), _trading_date(args))
+        new_errors = conn.execute("SELECT COUNT(*) FROM errors WHERE id > ?", (errors_before,)).fetchone()[0]
+    finally:
+        conn.close()
+    print(result)
+    if new_errors:
+        print(f"{new_errors} error(s) logged; see the errors table", file=sys.stderr)
+        return 1
+    return 0
+
+
+def cmd_decide(args: argparse.Namespace) -> int:
+    return _run_job(args, "decide")
+
+
+def cmd_settle(args: argparse.Namespace) -> int:
+    return _run_job(args, "settle")
+
+
+def cmd_mark(args: argparse.Namespace) -> int:
+    return _run_job(args, "mark")
+
+
+# --------------------------------------------------------------------------- inspection and control
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    from .reporting import account_summary, format_summary
+
+    runtime = _load(args)
+    conn = open_db(runtime.db_path)
+    try:
+        print(format_summary(account_summary(conn)))
+    finally:
+        conn.close()
+    return 0
+
+
+def cmd_replay(args: argparse.Namespace) -> int:
+    from .replay import replay_decision
+
+    runtime = _load(args)
+    conn = open_db(runtime.db_path)
+    try:
+        before = conn.total_changes
+        result = replay_decision(conn, args.decision_id)
+        assert conn.total_changes == before, "replay must not write to the database"
+    except KeyError as exc:
+        print(f"error: {exc.args[0]}", file=sys.stderr)
+        return 2
+    finally:
+        conn.close()
+    print(result.render())
+    return 0 if (result.proposal_matches and result.risk_matches) else 1
+
+
+def cmd_reset_killswitch(args: argparse.Namespace) -> int:
+    from . import ledger
+
+    runtime = _load(args)
+    conn = open_db(runtime.db_path)
+    try:
+        equity = ledger.reset_killswitch(conn, args.strategy, utcnow())
+    except (KeyError, ValueError) as exc:
+        print(f"error: {exc.args[0]}", file=sys.stderr)
+        return 2
+    finally:
+        conn.close()
+    print(f"{args.strategy}: kill switch reset. High-water mark restarted at {equity:,.2f}; it trades again at the next decide.")
+    return 0
+
+
+def cmd_dry_run(args: argparse.Namespace) -> int:
+    from .dryrun import run_dry_run
+
+    runtime = _load(args)
+    settings = runtime.settings
+    now = utcnow()
+    db_path = runtime.resolve(args.db)
+    if db_path.resolve() == runtime.db_path.resolve():
+        print("error: the dry run must not use the experiment database", file=sys.stderr)
+        return 2
+    if args.synthetic:
+        from .data.synthetic import SyntheticSource
+
+        print("SYNTHETIC DATA: prices are random walks, not market data.")
+        end = ny_date(now) - timedelta(days=1)
+        source = SyntheticSource(settings.data_symbols, end, sessions=args.days + 320)
+    else:
+        from .data.alpaca_source import AlpacaSource
+
+        source = AlpacaSource(runtime)
+    run_dry_run(settings, source, db_path, args.days, now)
+    return 0
+
+
+# --------------------------------------------------------------------------- parser
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="papertrade",
@@ -117,6 +241,31 @@ def build_parser() -> argparse.ArgumentParser:
     snapshot.add_argument("--no-news", action="store_true", help="ablation: leave headlines out")
     snapshot.add_argument("--delay", type=int, default=0, help="ablation: data_delay_days")
     snapshot.set_defaults(func=cmd_snapshot)
+
+    for name, func, text in (
+        ("decide", cmd_decide, "pre-open: run all strategies, apply risk checks, queue orders"),
+        ("settle", cmd_settle, "after the open: fill queued orders"),
+        ("mark", cmd_mark, "after the close: mark to market and update equity curves"),
+    ):
+        job = sub.add_parser(name, help=text + " (idempotent per trading date)")
+        job.add_argument("--date", default=None, help="trading date YYYY-MM-DD (default: today in New York)")
+        job.set_defaults(func=func)
+
+    sub.add_parser("status", help="one line per strategy account").set_defaults(func=cmd_status)
+
+    replay = sub.add_parser("replay", help="re-run a stored decision without touching any ledger")
+    replay.add_argument("decision_id", type=int)
+    replay.set_defaults(func=cmd_replay)
+
+    reset = sub.add_parser("reset-killswitch", help="un-halt a strategy stopped by the kill switch")
+    reset.add_argument("strategy")
+    reset.set_defaults(func=cmd_reset_killswitch)
+
+    dry = sub.add_parser("dry-run", help="replay the last N sessions to test the plumbing (NOT a valid evaluation)")
+    dry.add_argument("--days", type=int, default=5)
+    dry.add_argument("--db", default="data/dryrun.sqlite", help="separate database file, recreated on every dry run")
+    dry.add_argument("--synthetic", action="store_true", help="use made-up prices instead of Alpaca (no keys needed)")
+    dry.set_defaults(func=cmd_dry_run)
     return parser
 
 

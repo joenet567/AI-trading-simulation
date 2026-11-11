@@ -73,9 +73,9 @@ def test_universe_is_validated(tmp_path):
 
 
 def test_market_symbol_outside_universe_is_still_fetched():
-    s = Settings(universe=["AAPL", "MSFT"], market_symbol="SPY")
+    s = Settings(universe=["AAPL", "MSFT"], market_symbol="SPY", strategies=[])
     assert s.data_symbols == ["AAPL", "MSFT", "SPY"]
-    assert Settings(universe=["SPY", "AAPL"]).data_symbols == ["SPY", "AAPL"]
+    assert Settings(universe=["SPY", "AAPL"], strategies=[]).data_symbols == ["SPY", "AAPL"]
 
 
 def test_risk_overrides_are_validated():

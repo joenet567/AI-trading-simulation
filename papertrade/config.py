@@ -73,7 +73,6 @@ class AlpacaConfig(_Model):
 
 class DataConfig(_Model):
     backfill_days: int = Field(400, ge=30)  # calendar days of daily bars (~275 sessions)
-    fill_window_minutes: int = Field(30, ge=1)  # 1-minute bars fetched after the open
     news_backfill_hours: int = Field(96, ge=1)
     news_max_items: int = Field(2000, ge=1)
 
@@ -132,6 +131,109 @@ class CostConfig(_Model):
         return self.half_spread_bps + self.slippage_bps
 
 
+class SnapshotFlags(_Model):
+    """Ablation switches. They are part of the snapshot, so they are hashed and logged."""
+
+    include_news: bool = True
+    data_delay_days: int = Field(0, ge=0)
+
+
+class BuyHoldParams(_Model):
+    symbol: str = "SPY"
+
+
+class EqualWeightParams(_Model):
+    rebalance: Literal["daily", "weekly"] = "weekly"
+
+
+class MomentumParams(_Model):
+    top_n: int = Field(3, ge=1)
+    lookback_days: Literal[1, 5, 20, 60] = 60  # must be one of the snapshot's return windows
+    rebalance: Literal["daily", "weekly"] = "weekly"
+
+
+class RandomParams(_Model):
+    # Number of independent agents (seeds 0..N-1) or an explicit list of seeds.
+    seeds: int | list[int] = 10
+    # Fraction of the way to move from current weights towards the sampled target each
+    # decision. Tune it so the random agents' turnover matches the LLM's.
+    fraction: float = Field(0.25, gt=0, le=1.0)
+    alpha: float = Field(1.0, gt=0)  # Dirichlet concentration over universe + cash
+    # An all-cash account goes straight to its first sampled target instead of creeping in.
+    full_first_step: bool = True
+
+    @field_validator("seeds")
+    @classmethod
+    def _seeds(cls, value: int | list[int]) -> int | list[int]:
+        seeds = list(range(value)) if isinstance(value, int) else value
+        if not seeds or len(set(seeds)) != len(seeds) or min(seeds) < 0:
+            raise ValueError("seeds must be a positive count or a list of distinct non-negative integers")
+        return value
+
+    @property
+    def seed_list(self) -> list[int]:
+        return list(range(self.seeds)) if isinstance(self.seeds, int) else list(self.seeds)
+
+
+STRATEGY_PARAMS: dict[str, type[_Model]] = {
+    "buy_hold": BuyHoldParams,
+    "equal_weight": EqualWeightParams,
+    "momentum": MomentumParams,
+    "random": RandomParams,
+}
+
+_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
+
+
+class StrategyConfig(_Model):
+    """One configured strategy. ``random`` expands into one instance per seed."""
+
+    name: str
+    type: Literal["buy_hold", "equal_weight", "momentum", "random"]
+    enabled: bool = True
+    params: dict[str, Any] = Field(default_factory=dict)
+    flags: SnapshotFlags = SnapshotFlags()
+    # Per-strategy risk limits. They go through the same risk engine and are logged with
+    # every decision.
+    risk_overrides: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, value: str) -> str:
+        if not _NAME_RE.match(value):
+            raise ValueError(f"invalid strategy name {value!r}: use lowercase letters, digits and underscores")
+        return value
+
+    @model_validator(mode="after")
+    def _typed_params(self) -> StrategyConfig:
+        self.typed_params()  # fail at startup on a bad or misspelled parameter
+        return self
+
+    def typed_params(self) -> Any:
+        return STRATEGY_PARAMS[self.type].model_validate(self.params)
+
+    def instance_names(self) -> list[str]:
+        if self.type == "random":
+            return [f"{self.name}_s{seed}" for seed in self.typed_params().seed_list]
+        return [self.name]
+
+
+def default_strategies() -> list[StrategyConfig]:
+    return [
+        # The benchmark: exempt from the single-ticker cap and the kill switch, otherwise it
+        # would not be a buy-and-hold SPY benchmark.
+        StrategyConfig(
+            name="buy_hold_spy",
+            type="buy_hold",
+            params={"symbol": "SPY"},
+            risk_overrides={"max_weight_per_ticker": 1.0, "kill_switch_drawdown": 1.0},
+        ),
+        StrategyConfig(name="equal_weight", type="equal_weight"),
+        StrategyConfig(name="momentum", type="momentum", params={"top_n": 3, "lookback_days": 60}),
+        StrategyConfig(name="random", type="random", params={"seeds": 10, "fraction": 0.25}),
+    ]
+
+
 class Settings(_Model):
     experiment: ExperimentConfig = ExperimentConfig()
     universe: list[str] = Field(default_factory=lambda: list(DEFAULT_UNIVERSE))
@@ -142,6 +244,7 @@ class Settings(_Model):
     schedule: ScheduleConfig = ScheduleConfig()
     risk: RiskConfig = RiskConfig()
     costs: CostConfig = CostConfig()
+    strategies: list[StrategyConfig] = Field(default_factory=default_strategies)
 
     @field_validator("universe")
     @classmethod
@@ -176,6 +279,16 @@ class Settings(_Model):
                 "data.news_backfill_hours must be >= features.news_lookback_hours, "
                 "otherwise headlines the snapshot should show are never fetched"
             )
+        names = [name for strategy in self.strategies for name in strategy.instance_names()]
+        duplicates = sorted({name for name in names if names.count(name) > 1})
+        if duplicates:
+            raise ValueError(f"duplicate strategy names: {duplicates}")
+        for strategy in self.strategies:
+            self.risk.with_overrides(strategy.risk_overrides)  # validate overrides at startup
+            if strategy.type == "buy_hold" and strategy.typed_params().symbol not in self.universe:
+                raise ValueError(f"strategy {strategy.name}: symbol must be in the universe")
+            if strategy.type == "momentum" and strategy.typed_params().top_n > len(self.universe):
+                raise ValueError(f"strategy {strategy.name}: top_n exceeds the universe size")
         return self
 
     @property

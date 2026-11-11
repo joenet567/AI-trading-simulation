@@ -94,7 +94,7 @@ def test_market_context_is_the_same_features_for_spy(conn, settings):
 
 
 def test_market_symbol_outside_the_universe_still_gets_context(conn):
-    settings = Settings(universe=["AAA", "BBB"], market_symbol="SPY")
+    settings = Settings(universe=["AAA", "BBB"], market_symbol="SPY", strategies=[])
     seed_daily(conn, settings.data_symbols, HISTORY, linear)
     s = snap(conn, settings)
     assert list(s.tickers) == ["AAA", "BBB"] and s.market.last_close == 659.0
@@ -106,7 +106,7 @@ def test_short_history_gives_nulls_not_guesses(conn, settings):
     assert f.ret_20d_pct is not None and f.dist_sma20_pct is not None and f.vol_20d_ann_pct is not None
     assert f.ret_60d_pct is None and f.dist_sma50_pct is None and f.dist_sma200_pct is None
 
-    empty = snap(conn, Settings(universe=["AAA", "NEWCO"], market_symbol="SPY")).tickers["NEWCO"]
+    empty = snap(conn, Settings(universe=["AAA", "NEWCO"], market_symbol="SPY", strategies=[])).tickers["NEWCO"]
     assert empty.bar_date is None and empty.last_close is None and empty.ret_1d_pct is None
 
 

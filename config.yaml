@@ -18,7 +18,6 @@ alpaca:
 
 data:
   backfill_days: 400                # calendar days of daily bars (about 275 sessions, enough for a 200-day SMA)
-  fill_window_minutes: 30           # 1-minute bars fetched after the open, used for fills
   news_backfill_hours: 96
   news_max_items: 2000
 
@@ -46,3 +45,25 @@ costs:
   slippage_bps: 5
   fee_per_order: 0
   fee_per_share: 0
+
+# One simulated $100,000 account per strategy instance. Every strategy goes through the same
+# risk engine and cost model. `flags` are the ablation switches (include_news, data_delay_days).
+strategies:
+  - name: buy_hold_spy              # the benchmark
+    type: buy_hold
+    params: {symbol: SPY}
+    # Without these the benchmark would be capped at 20% SPY and could be stopped out.
+    risk_overrides: {max_weight_per_ticker: 1.0, kill_switch_drawdown: 1.0}
+
+  - name: equal_weight              # whole universe, rebalanced weekly
+    type: equal_weight
+
+  - name: momentum                  # top N by 60-day return, equal weight, rebalanced weekly
+    type: momentum
+    # With the 20% per-ticker cap, top 3 ends up 60% invested and 40% cash. top_n: 5 is fully invested.
+    params: {top_n: 3, lookback_days: 60}
+
+  - name: random                    # expands to random_s0 .. random_s9
+    type: random
+    # fraction: how far to move towards each sampled target; tune it to match the LLM's turnover.
+    params: {seeds: 10, fraction: 0.25}

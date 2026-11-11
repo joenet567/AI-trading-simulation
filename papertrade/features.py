@@ -23,7 +23,7 @@ from datetime import UTC, date, datetime, timedelta
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field
 
-from .config import CostConfig, FeatureConfig, RiskConfig, Settings
+from .config import CostConfig, FeatureConfig, RiskConfig, Settings, SnapshotFlags
 from .data.ingest import DAILY
 from .data.market_calendar import CalendarError, previous_session
 from .db import placeholders
@@ -40,13 +40,6 @@ VOLUME_WINDOW = 20
 
 class _Frozen(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
-
-
-class SnapshotFlags(_Frozen):
-    """Ablation switches. They are part of the snapshot, so they are hashed and logged."""
-
-    include_news: bool = True
-    data_delay_days: int = Field(0, ge=0)
 
 
 class Headline(_Frozen):
@@ -160,12 +153,18 @@ def portfolio_state(
         if equity > 0
         else {}
     )
+    overshoot = round(sum(weights.values()) - 1.0, 4)
+    if overshoot > 0:
+        # Rounding a fully invested account can push the total past 1 (and cash below 0).
+        # Take the excess off the largest position so the displayed weights stay consistent.
+        largest = max(weights, key=lambda s: (weights[s], s))
+        weights[largest] = round(weights[largest] - overshoot, 4)
     peak = max(hwm_equity, equity)
     return PortfolioState(
         cash=round(cash, 2),
         equity=round(equity, 2),
         weights=weights,
-        cash_weight=round(1.0 - sum(weights.values()), 4),
+        cash_weight=max(round(1.0 - sum(weights.values()), 4), 0.0),
         pnl_since_start=round(equity - initial_cash, 2),
         pnl_since_start_pct=round((equity / initial_cash - 1.0) * 100, 2),
         drawdown_from_peak_pct=round((1.0 - equity / peak) * 100, 2) if peak > 0 else 0.0,

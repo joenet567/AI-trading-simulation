@@ -35,8 +35,8 @@ def test_one_decision_per_strategy_per_date(conn):
     conn.execute("INSERT INTO snapshots VALUES ('h', '2026-01-05', '2026-01-05T14:00:00Z', '{}', 'now')")
     insert = (
         "INSERT INTO decisions (strategy, strategy_type, trading_date, decision_time, snapshot_hash, "
-        "strategy_config, valid, status, proposal, approved, created_at) "
-        "VALUES ('s', 't', '2026-01-05', 'x', 'h', '{}', 1, 'ok', '{}', '{}', 'now')"
+        "strategy_config, valid, status, proposal, risk_state, approved, equity, created_at) "
+        "VALUES ('s', 't', '2026-01-05', 'x', 'h', '{}', 1, 'ok', '{}', '{}', '{}', 1.0, 'now')"
     )
     conn.execute(insert)
     with pytest.raises(sqlite3.IntegrityError):
