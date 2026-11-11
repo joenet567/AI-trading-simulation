@@ -4,9 +4,9 @@ A paper-trading harness for testing whether an LLM making trading decisions can 
 baseline strategies after costs. Live US market data, **simulated money only**. It runs as a
 scheduled backend with no chat interface and no web UI.
 
-> **Build status: milestone 1 of 4.** Config, storage, data ingestion and the feature builder
-> are done and tested. Strategies, the risk engine, the shadow ledger, LLM providers, the
-> scheduler and reporting are not built yet (see [Roadmap](#roadmap)).
+> **Build status: milestone 2 of 4.** Data, features, baseline strategies, the risk engine, the
+> shadow ledger and the daily jobs are done and tested. LLM strategies, the scheduler and
+> reporting are not built yet (see [Roadmap](#roadmap)).
 
 ## Hard rules and where they are enforced
 
@@ -49,10 +49,18 @@ python -m papertrade init-db                    # create the SQLite database
 python -m papertrade ingest [--days N]          # calendar, daily bars, news, corporate actions
 python -m papertrade snapshot [--date YYYY-MM-DD] [--no-news] [--delay N]
                                                 # print the feature snapshot for an all-cash account
+python -m papertrade decide  [--date D]         # pre-open: run strategies, risk checks, queue orders
+python -m papertrade settle  [--date D]         # after the open: fill queued orders
+python -m papertrade mark    [--date D]         # after the close: mark to market, equity curves
+python -m papertrade status                     # one line per strategy account
+python -m papertrade replay <decision_id>       # re-run a stored decision; touches no ledger
+python -m papertrade reset-killswitch <strategy>
+python -m papertrade dry-run --days N [--synthetic]   # plumbing test, NOT a valid evaluation
 ```
 
-`--config PATH` and `--env-file PATH` go before the command. The trading jobs (`decide`,
-`settle`, `mark`, `report`, `replay`, `reset-killswitch`, `dry-run`) arrive in milestones 2-4.
+`--config PATH` and `--env-file PATH` go before the command. `decide`, `settle` and `mark` are
+idempotent per trading date. `dry-run --synthetic` needs no API keys: it uses made-up prices.
+The `report` command and the scheduler arrive in milestone 4.
 
 ## How the data layer works
 
@@ -129,7 +137,7 @@ Choices made where the spec left room. All are configurable unless noted.
 ## Roadmap
 
 1. ~~Repo skeleton, config, storage, data ingestion, feature builder, tests~~ (done)
-2. Strategy interface, baselines, risk engine, shadow ledger, decide/settle/mark jobs, dry-run
-   with baselines
+2. ~~Strategy interface, baselines, risk engine, shadow ledger, decide/settle/mark jobs, dry-run
+   with baselines~~ (done)
 3. LLM providers, both LLM variants, v1 prompts, validation and retry, prompt hash checks
 4. Scheduler, Discord reports, report command, running unattended

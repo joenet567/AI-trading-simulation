@@ -38,7 +38,11 @@ def test_check_reports_paper_only_and_hides_secret_values(project, capsys):
     assert "topsecretvalue99" not in out.out + out.err and "PKTESTKEY000000001" not in out.out + out.err
 
 
-@pytest.mark.parametrize("command", [["check"], ["init-db"], ["ingest"], ["snapshot"]])
+@pytest.mark.parametrize(
+    "command",
+    [["check"], ["init-db"], ["ingest"], ["snapshot"], ["decide"], ["settle"], ["mark"], ["status"],
+     ["replay", "1"], ["reset-killswitch", "momentum"], ["dry-run", "--synthetic"]],
+)  # fmt: skip
 def test_every_command_refuses_to_start_with_a_non_paper_url(project, capsys, command):
     (project / "config.yaml").write_text(CONFIG + "alpaca:\n  base_url: https://api.alpaca.markets\n", encoding="utf-8")
     assert run(project, *command) == 2
@@ -97,3 +101,83 @@ def test_unexpected_errors_exit_non_zero_with_secrets_masked(project, capsys, mo
     assert run(project, "init-db") == 1
     err = capsys.readouterr().err
     assert "RuntimeError" in err and "topsecretvalue99" not in err and "REDACTED" in err
+
+
+# ------------------------------------------------------------------ trading commands
+
+
+def fake_market():
+    from tests.helpers import Market
+
+    return Market(["AAA", "BBB", "SPY"], DAYS, lambda symbol, i: 100.0 + i)
+
+
+def test_decide_settle_mark_status_and_replay_commands(project, capsys, monkeypatch):
+    market = fake_market()
+    day = DAYS[-1]
+    monkeypatch.setattr("papertrade.data.alpaca_source.AlpacaSource", lambda runtime: market.source)
+
+    clock = {"now": ny(day, "09:00")}
+    monkeypatch.setattr("papertrade.cli.utcnow", lambda: clock["now"])
+    assert run(project, "decide") == 0
+    assert "decide 2026-02-27: done decided=13" in capsys.readouterr().out
+    assert run(project, "decide") == 0  # idempotent
+    assert "already_decided=13" in capsys.readouterr().out
+
+    clock["now"] = ny(day, "09:35")
+    assert run(project, "settle") == 0
+    assert "still_queued=0" in capsys.readouterr().out
+    clock["now"] = ny(day, "16:15")
+    assert run(project, "mark", "--date", day.isoformat()) == 0
+    assert "marked=13" in capsys.readouterr().out
+
+    assert run(project, "status") == 0
+    status = capsys.readouterr().out
+    assert "buy_hold_spy" in status and "random_s9" in status and "active" in status
+
+    assert run(project, "replay", "1") == 0
+    replay = capsys.readouterr().out
+    assert "proposal reproduced : yes" in replay and "risk result reproduced: yes" in replay
+    assert run(project, "replay", "9999") == 2
+    assert "no decision with id 9999" in capsys.readouterr().err
+
+
+def test_job_command_exits_non_zero_when_errors_were_logged(project, capsys, monkeypatch):
+    market = fake_market()
+    market.drop_minutes(DAYS[-1])
+    monkeypatch.setattr("papertrade.data.alpaca_source.AlpacaSource", lambda runtime: market.source)
+    clock = {"now": ny(DAYS[-1], "09:00")}
+    monkeypatch.setattr("papertrade.cli.utcnow", lambda: clock["now"])
+    assert run(project, "decide") == 0
+    clock["now"] = ny(DAYS[-1], "16:15")
+    assert run(project, "mark") == 1  # every order expired: no bars
+    assert "error(s) logged" in capsys.readouterr().err
+
+
+def test_reset_killswitch_command(project, capsys, monkeypatch):
+    from papertrade import ledger
+
+    conn = open_db(project / "data" / "papertrade.sqlite")
+    ledger.ensure_account(conn, "momentum", 100_000.0, DAYS[-1], ny(DAYS[-1], "09:00"))
+    assert run(project, "reset-killswitch", "momentum") == 2
+    assert "is not halted" in capsys.readouterr().err
+    assert run(project, "reset-killswitch", "nobody") == 2
+    assert "no account" in capsys.readouterr().err
+
+    ledger.halt_account(conn, "momentum", "test", ny(DAYS[-1], "09:00"))
+    assert run(project, "reset-killswitch", "momentum") == 0
+    assert "kill switch reset" in capsys.readouterr().out
+    assert not ledger.get_account(conn, "momentum").halted
+    conn.close()
+
+
+def test_dry_run_command_uses_its_own_database(project, capsys):
+    (project / "config.yaml").write_text("", encoding="utf-8")  # default universe and strategies
+    assert run(project, "--log-level", "ERROR", "dry-run", "--synthetic", "--days", "2") == 0
+    out = capsys.readouterr().out
+    assert out.count("NOT A VALID EVALUATION") == 2 and "SYNTHETIC DATA" in out and "sessions replayed: 2" in out
+    assert (project / "data" / "dryrun.sqlite").is_file()
+    assert not (project / "data" / "papertrade.sqlite").exists()  # the experiment database is never touched
+
+    assert run(project, "dry-run", "--synthetic", "--db", "data/papertrade.sqlite") == 2
+    assert "must not use the experiment database" in capsys.readouterr().err
