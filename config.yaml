@@ -1,0 +1,48 @@
+# Settings for the paper-trading harness. Secrets (API keys, webhook URL) go in .env, never here.
+# Unknown keys are rejected at startup, so a typo fails loudly instead of being ignored.
+
+experiment:
+  name: llm-vs-baselines
+  db_path: data/papertrade.sqlite   # relative to this file
+  initial_cash: 100000              # per strategy instance, simulated USD
+
+universe: [SPY, QQQ, IWM, TLT, GLD, AAPL, MSFT, NVDA, AMZN, GOOGL, META, JPM, XOM, UNH, COST]
+market_symbol: SPY                  # market-context features are built for this symbol
+
+alpaca:
+  # MUST be the paper endpoint. The app refuses to start with anything else.
+  base_url: https://paper-api.alpaca.markets
+  feed: iex                         # free tier
+  max_calls_per_minute: 180         # free tier allows 200
+  max_symbols: 30                   # free tier streaming limit; the universe must fit
+
+data:
+  backfill_days: 400                # calendar days of daily bars (about 275 sessions, enough for a 200-day SMA)
+  fill_window_minutes: 30           # 1-minute bars fetched after the open, used for fills
+  news_backfill_hours: 96
+  news_max_items: 2000
+
+features:
+  max_headlines: 5                  # per ticker
+  news_lookback_hours: 72
+  headline_max_chars: 160
+
+schedule:                           # New York wall-clock times; the scheduler runs on America/New_York
+  decide_time: "09:00"
+  settle_time: "09:35"
+  mark_time: "16:15"
+
+risk:                               # enforced in code by the risk engine
+  max_gross_exposure: 1.0           # long-only, no leverage
+  max_weight_per_ticker: 0.20
+  max_daily_turnover: 0.30          # traded notional / equity; trades are scaled down proportionally above this
+  turnover_exempt_when_all_cash: true   # the first investment of an all-cash account is not counted as churn
+  min_trade_weight: 0.01            # trades smaller than 1% of equity are skipped
+  max_stale_sessions: 0             # newest bar must be the previous session's, otherwise hold
+  kill_switch_drawdown: 0.15        # at 15% below peak: move to cash and halt until reset via the CLI
+
+costs:
+  half_spread_bps: 2
+  slippage_bps: 5
+  fee_per_order: 0
+  fee_per_share: 0
