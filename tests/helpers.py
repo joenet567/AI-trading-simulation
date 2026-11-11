@@ -235,3 +235,32 @@ class Market:
 
     def drop_minutes(self, day):
         self.source.minute = [b for b in self.source.minute if b.ts.astimezone(NY).date() != day]
+
+
+class ScriptedProvider:
+    """A fake LLM provider: returns the scripted replies in order. An Exception in the script
+    is raised instead. Records every call."""
+
+    type = "fake"
+
+    def __init__(self, replies, name="fake", model="fake-model", temperature=0.2, max_tokens=500):
+        self.name, self.model, self.temperature, self.max_tokens = name, model, temperature, max_tokens
+        self.replies = list(replies)
+        self.calls: list[dict] = []
+
+    def describe(self):
+        return {
+            "provider": self.name, "provider_type": self.type, "base_url": "http://fake.invalid",
+            "model": self.model, "temperature": self.temperature, "max_tokens": self.max_tokens,
+        }  # fmt: skip
+
+    def complete(self, system, user, json_schema):
+        from papertrade.llm.providers import LLMResponse
+
+        self.calls.append({"system": system, "user": user, "json_schema": json_schema})
+        if not self.replies:
+            raise AssertionError("the provider was called more often than scripted")
+        reply = self.replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return LLMResponse(text=reply, tokens_in=1200, tokens_out=80, latency_ms=250.0, cost_usd=0.0005)

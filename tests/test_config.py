@@ -48,8 +48,16 @@ def test_empty_config_gives_spec_defaults(tmp_path):
 
 
 def test_shipped_config_yaml_loads_and_matches_defaults(tmp_path):
-    runtime = load_runtime(REPO / "config.yaml", env_path=tmp_path / "absent.env", environ={})
-    assert runtime.settings == Settings()
+    shipped = load_runtime(REPO / "config.yaml", env_path=tmp_path / "absent.env", environ={}).settings
+    defaults = Settings()
+    # Everything except the example LLM strategies (shipped disabled) and their providers is the default.
+    assert [s for s in shipped.strategies if s.enabled] == defaults.strategies
+    strip = {"strategies": [], "providers": {}}
+    assert shipped.model_copy(update=strip) == defaults.model_copy(update=strip)
+    examples = [s for s in shipped.strategies if not s.enabled]
+    assert {s.type for s in examples} == {"llm_trader", "llm_analyst"} and all(s.temperature == 0.2 for s in examples)
+    assert {s.provider for s in examples} <= set(shipped.providers)
+    assert shipped.providers["ollama_local"].base_url == "http://localhost:11434"
 
 
 def test_unknown_key_is_rejected(tmp_path):

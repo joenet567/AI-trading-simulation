@@ -105,6 +105,10 @@ class Strategy(ABC):
     def decide(self, snapshot: Snapshot) -> Proposal:
         """Return target weights for this snapshot. Must not use anything else."""
 
+    def pop_trace(self) -> Any:
+        """Details of the last decide() call worth logging (LLM strategies); None otherwise."""
+        return None
+
     def describe(self) -> dict[str, Any]:
         """Everything that defines this instance; stored with each decision for replay."""
         return {

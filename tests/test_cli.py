@@ -41,7 +41,7 @@ def test_check_reports_paper_only_and_hides_secret_values(project, capsys):
 @pytest.mark.parametrize(
     "command",
     [["check"], ["init-db"], ["ingest"], ["snapshot"], ["decide"], ["settle"], ["mark"], ["status"],
-     ["replay", "1"], ["reset-killswitch", "momentum"], ["dry-run", "--synthetic"]],
+     ["replay", "1"], ["reset-killswitch", "momentum"], ["dry-run", "--synthetic"], ["lock-prompts"]],
 )  # fmt: skip
 def test_every_command_refuses_to_start_with_a_non_paper_url(project, capsys, command):
     (project / "config.yaml").write_text(CONFIG + "alpaca:\n  base_url: https://api.alpaca.markets\n", encoding="utf-8")
@@ -181,3 +181,61 @@ def test_dry_run_command_uses_its_own_database(project, capsys):
 
     assert run(project, "dry-run", "--synthetic", "--db", "data/papertrade.sqlite") == 2
     assert "must not use the experiment database" in capsys.readouterr().err
+
+
+# ------------------------------------------------------------------ prompts and LLM strategies
+
+LLM_CONFIG = CONFIG + """
+providers:
+  local: {type: ollama}
+strategies:
+  - {name: equal_weight, type: equal_weight}
+  - {name: llm_trader_local, type: llm_trader, provider: local, model: some-model, prompt: trader_v1}
+"""
+
+
+@pytest.fixture
+def llm_project(project):
+    import shutil
+    from pathlib import Path
+
+    shutil.copytree(Path(__file__).resolve().parents[1] / "prompts", project / "prompts")
+    (project / "config.yaml").write_text(LLM_CONFIG, encoding="utf-8")
+    return project
+
+
+def test_check_lists_llm_strategies_with_model_and_prompt_hash(llm_project, capsys):
+    assert run(llm_project, "check") == 0
+    out = capsys.readouterr().out
+    assert "llm_trader_local: local / some-model / prompt trader_v1 (" in out
+
+
+@pytest.mark.parametrize("command", [["check"], ["decide"], ["dry-run", "--synthetic", "--days", "1"]])
+def test_a_changed_prompt_refuses_to_run(llm_project, capsys, command):
+    prompt = llm_project / "prompts" / "trader_v1.md"
+    prompt.write_text(prompt.read_text(encoding="utf-8") + "\nOne more instruction.\n", encoding="utf-8")
+    assert run(llm_project, *command) == 2
+    err = capsys.readouterr().err
+    assert "REFUSING TO RUN" in err and "trader_v1" in err
+    assert not (llm_project / "data").exists()  # nothing was started
+
+
+def test_lock_prompts_command(llm_project, capsys):
+    assert run(llm_project, "lock-prompts") == 0
+    assert "0 added, 2 already locked" in capsys.readouterr().out
+
+    v1 = (llm_project / "prompts" / "trader_v1.md").read_text(encoding="utf-8")
+    (llm_project / "prompts" / "trader_v2.md").write_text(v1 + "\nExtra context.\n", encoding="utf-8")
+    (llm_project / "config.yaml").write_text(LLM_CONFIG.replace("prompt: trader_v1", "prompt: trader_v2"), encoding="utf-8")
+    assert run(llm_project, "check") == 2  # a new version must be locked before it can run
+    assert "lock-prompts" in capsys.readouterr().err
+    assert run(llm_project, "lock-prompts") == 0
+    assert "locked   trader_v2" in capsys.readouterr().out
+    assert run(llm_project, "check") == 0
+
+
+def test_baselines_only_dry_run_makes_no_model_calls(llm_project, capsys):
+    # The Ollama endpoint is unreachable here (sockets are blocked), so any model call would be logged as an error.
+    assert run(llm_project, "--log-level", "ERROR", "dry-run", "--synthetic", "--days", "2", "--baselines-only") == 0
+    out = capsys.readouterr().out
+    assert "errors logged: 0" in out and "llm_trader_local" not in out and "equal_weight" in out

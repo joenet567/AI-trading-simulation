@@ -1,0 +1,2 @@
+prompts/*.md text eol=lf
+prompts/prompts.lock text eol=lf

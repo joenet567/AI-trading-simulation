@@ -194,7 +194,7 @@ def _decide_one(
         market_block=blocks[key],
     )
 
-    status = "ok"
+    status, trace = "ok", None
     if account.halted:
         status, proposal = "halted", Proposal.all_cash(note="halted by the kill switch")
     else:
@@ -207,6 +207,13 @@ def _decide_one(
         except Exception as exc:
             status, proposal = "hold_error", Proposal.hold(snapshot.portfolio, note=f"strategy error: {exc}"[:500])
             record_error(ctx, "decide", "strategy_error", str(exc), strategy=strategy.name, trading_date=trading_date, exc=exc, now=now)
+        finally:
+            trace = strategy.pop_trace()  # LLM strategies: every prompt and reply of this decision
+        if trace is not None and trace.status != "ok" and status == "ok":
+            # The model's output stayed unusable after the retry: positions are held.
+            status = trace.status
+            kind = "llm_invalid_output" if status == "hold_invalid_output" else "llm_error"
+            record_error(ctx, "decide", kind, trace.failure or status, strategy=strategy.name, trading_date=trading_date, now=now)
 
     decision = apply_risk(proposal, state, strategy.risk)
     orders, problems = ledger.build_orders(decision, valuation, prices)
@@ -214,15 +221,34 @@ def _decide_one(
 
     with transaction(conn):
         snapshot_hash = store_snapshot(conn, snapshot, now)
+        final = trace.attempts[-1] if trace is not None and trace.attempts else None
         cursor = conn.execute(
             "INSERT INTO decisions (strategy, strategy_type, trading_date, decision_time, snapshot_hash, strategy_config, "
-            "valid, status, note, proposal, risk_state, approved, altered_by_risk, equity, turnover, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "provider, model, temperature, prompt_file, prompt_version, prompt_hash, raw_prompt, raw_response, parsed_output, "
+            "valid, retries, tokens_in, tokens_out, latency_ms, cost_usd, "
+            "status, note, proposal, risk_state, approved, altered_by_risk, equity, turnover, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (strategy.name, strategy.type, trading_date.isoformat(), iso(now), snapshot_hash, dump_json(strategy.describe()),
-             int(status in ("ok", "halted")), status, proposal.note, proposal.model_dump_json(), state.model_dump_json(),
+             trace.provider if trace else None, trace.model if trace else None, trace.temperature if trace else None,
+             trace.prompt_file if trace else None, trace.prompt_version if trace else None, trace.prompt_hash if trace else None,
+             dump_json(final.request) if final else None, final.response if final else None,
+             dump_json(trace.parsed_output) if trace and trace.parsed_output is not None else None,
+             int(status in ("ok", "halted")), trace.retries if trace else 0,
+             trace.tokens_in if trace else None, trace.tokens_out if trace else None,
+             trace.latency_ms if trace else None, trace.cost_usd if trace else None,
+             status, proposal.note, proposal.model_dump_json(), state.model_dump_json(),
              decision.model_dump_json(), int(decision.altered), valuation.equity, decision.turnover, iso(now)),
         )  # fmt: skip
         decision_id = cursor.lastrowid
+        if trace is not None:
+            conn.executemany(
+                "INSERT INTO llm_calls (decision_id, strategy, trading_date, attempt, provider, model, request, response, error, "
+                "valid, validation_error, tokens_in, tokens_out, latency_ms, cost_usd, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [(decision_id, strategy.name, trading_date.isoformat(), a.number, trace.provider, trace.model,
+                  dump_json(a.request), a.response, a.error, int(a.valid), a.validation_error, a.tokens_in, a.tokens_out,
+                  a.latency_ms, a.cost_usd, iso(now)) for a in trace.attempts],
+            )  # fmt: skip
         conn.executemany(
             "INSERT INTO risk_interventions (decision_id, strategy, trading_date, rule, symbol, before, after, detail, created_at) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",

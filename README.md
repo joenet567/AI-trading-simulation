@@ -4,9 +4,9 @@ A paper-trading harness for testing whether an LLM making trading decisions can 
 baseline strategies after costs. Live US market data, **simulated money only**. It runs as a
 scheduled backend with no chat interface and no web UI.
 
-> **Build status: milestone 2 of 4.** Data, features, baseline strategies, the risk engine, the
-> shadow ledger and the daily jobs are done and tested. LLM strategies, the scheduler and
-> reporting are not built yet (see [Roadmap](#roadmap)).
+> **Build status: milestone 3 of 4.** Data, features, baselines, LLM strategies, the risk engine,
+> the shadow ledger and the daily jobs are done and tested. The scheduler, Discord reports and
+> the report command are not built yet (see [Roadmap](#roadmap)).
 
 ## Hard rules and where they are enforced
 
@@ -53,9 +53,10 @@ python -m papertrade decide  [--date D]         # pre-open: run strategies, risk
 python -m papertrade settle  [--date D]         # after the open: fill queued orders
 python -m papertrade mark    [--date D]         # after the close: mark to market, equity curves
 python -m papertrade status                     # one line per strategy account
-python -m papertrade replay <decision_id>       # re-run a stored decision; touches no ledger
+python -m papertrade replay <decision_id> [--call-llm]   # re-run a stored decision; touches no ledger
+python -m papertrade lock-prompts               # register new prompt versions in prompts/prompts.lock
 python -m papertrade reset-killswitch <strategy>
-python -m papertrade dry-run --days N [--synthetic]   # plumbing test, NOT a valid evaluation
+python -m papertrade dry-run --days N [--synthetic] [--baselines-only]   # plumbing test, NOT a valid evaluation
 ```
 
 `--config PATH` and `--env-file PATH` go before the command. `decide`, `settle` and `mark` are
@@ -139,5 +140,5 @@ Choices made where the spec left room. All are configurable unless noted.
 1. ~~Repo skeleton, config, storage, data ingestion, feature builder, tests~~ (done)
 2. ~~Strategy interface, baselines, risk engine, shadow ledger, decide/settle/mark jobs, dry-run
    with baselines~~ (done)
-3. LLM providers, both LLM variants, v1 prompts, validation and retry, prompt hash checks
+3. ~~LLM providers, both LLM variants, v1 prompts, validation and retry, prompt hash checks~~ (done)
 4. Scheduler, Discord reports, report command, running unattended

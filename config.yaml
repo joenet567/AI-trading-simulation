@@ -67,3 +67,53 @@ strategies:
     type: random
     # fraction: how far to move towards each sampled target; tune it to match the LLM's turnover.
     params: {seeds: 10, fraction: 0.25}
+
+  # --- LLM strategies -------------------------------------------------------------------
+  # A strategy instance = type + provider + model + prompt file + flags, so the same prompt can
+  # run on a local and a cloud model side by side. Set `enabled: true` once the provider is
+  # reachable. Prompts live in prompts/ and are pinned by hash in prompts/prompts.lock.
+  - name: llm_trader_local          # Variant A: the model returns target weights
+    type: llm_trader
+    enabled: false
+    provider: ollama_local
+    model: llama3.1:8b              # example name: use a model you have pulled in Ollama
+    prompt: trader_v1
+    temperature: 0.2
+
+  - name: llm_trader_cloud
+    type: llm_trader
+    enabled: false
+    provider: openai
+    model: gpt-4o-mini              # example name: use the model you want to test
+    prompt: trader_v1
+    temperature: 0.2
+
+  - name: llm_analyst_local         # Variant B: the model scores tickers, code maps scores to weights
+    type: llm_analyst
+    enabled: false
+    provider: ollama_local
+    model: llama3.1:8b
+    prompt: analyst_v1
+    temperature: 0.2
+
+  # Ablation examples (same model and prompt, different inputs):
+  # - {name: llm_trader_local_nonews, type: llm_trader, provider: ollama_local, model: "llama3.1:8b",
+  #    prompt: trader_v1, flags: {include_news: false}}
+  # - {name: llm_trader_local_lag5, type: llm_trader, provider: ollama_local, model: "llama3.1:8b",
+  #    prompt: trader_v1, flags: {data_delay_days: 5}}
+
+providers:
+  ollama_local:
+    type: ollama
+    base_url: http://localhost:11434
+    timeout_seconds: 600
+    num_ctx: 16384                  # Ollama's default context is small and would truncate the snapshot
+
+  openai:                           # any OpenAI-compatible API: base_url + api key + model
+    type: openai_compatible
+    base_url: https://api.openai.com/v1
+    api_key_env: OPENAI_API_KEY     # the NAME of the variable in .env, never the key itself
+    timeout_seconds: 120
+    structured_output: json_schema  # json_schema | json_object | none, depending on what the server supports
+    pricing:                        # USD per million tokens, for the cost estimate. Example figures:
+      gpt-4o-mini: {input_per_mtok: 0.15, output_per_mtok: 0.60}   # replace with your provider's current prices

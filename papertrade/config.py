@@ -175,24 +175,85 @@ class RandomParams(_Model):
         return list(range(self.seeds)) if isinstance(self.seeds, int) else list(self.seeds)
 
 
+class LLMTraderParams(_Model):
+    """Variant A: the model returns target weights directly. No parameters."""
+
+
+class LLMAnalystParams(_Model):
+    """Variant B: the model returns a score per ticker; code turns scores into weights."""
+
+    # Cap applied when mapping scores to weights. None means the risk engine's per-ticker cap.
+    max_weight_per_ticker: float | None = Field(None, gt=0, le=1.0)
+
+
 STRATEGY_PARAMS: dict[str, type[_Model]] = {
     "buy_hold": BuyHoldParams,
     "equal_weight": EqualWeightParams,
     "momentum": MomentumParams,
     "random": RandomParams,
+    "llm_trader": LLMTraderParams,
+    "llm_analyst": LLMAnalystParams,
 }
+LLM_TYPES = ("llm_trader", "llm_analyst")
 
 _NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
+_PROMPT_RE = re.compile(r"^[a-z][a-z0-9_]*_v[0-9]+$")
+_ENV_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
+
+
+class ModelPrice(_Model):
+    """USD per million tokens, used to estimate the cost of each call."""
+
+    input_per_mtok: float = Field(0.0, ge=0)
+    output_per_mtok: float = Field(0.0, ge=0)
+
+
+class ProviderConfig(_Model):
+    """An LLM endpoint. The API key itself lives in .env; only its variable name goes here."""
+
+    type: Literal["ollama", "openai_compatible"]
+    base_url: str = "http://localhost:11434"
+    api_key_env: str | None = None
+    timeout_seconds: float = Field(300.0, gt=0)
+    # Ollama: context window to request. Its default is small and silently truncates long prompts.
+    num_ctx: int = Field(16384, ge=2048)
+    # OpenAI-compatible: how to ask for JSON. Not every server supports json_schema.
+    structured_output: Literal["json_schema", "json_object", "none"] = "json_schema"
+    strict_schema: bool = False
+    max_tokens_field: str = "max_tokens"  # some newer APIs call it max_completion_tokens
+    extra_body: dict[str, Any] = Field(default_factory=dict)  # merged into every request
+    pricing: dict[str, ModelPrice] = Field(default_factory=dict)  # by model name
+
+    @field_validator("base_url")
+    @classmethod
+    def _base_url(cls, value: str) -> str:
+        parts = urlsplit(value)
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            raise ValueError(f"invalid provider base_url: {value!r}")
+        return value.rstrip("/")
+
+    @field_validator("api_key_env")
+    @classmethod
+    def _api_key_env(cls, value: str | None) -> str | None:
+        if value is not None and not _ENV_NAME_RE.match(value):
+            raise ValueError("api_key_env must be the NAME of a variable in .env, e.g. OPENAI_API_KEY")
+        return value
 
 
 class StrategyConfig(_Model):
     """One configured strategy. ``random`` expands into one instance per seed."""
 
     name: str
-    type: Literal["buy_hold", "equal_weight", "momentum", "random"]
+    type: Literal["buy_hold", "equal_weight", "momentum", "random", "llm_trader", "llm_analyst"]
     enabled: bool = True
     params: dict[str, Any] = Field(default_factory=dict)
     flags: SnapshotFlags = SnapshotFlags()
+    # LLM strategies only: which endpoint, which model, which prompt file (prompts/<prompt>.md).
+    provider: str | None = None
+    model: str | None = None
+    prompt: str | None = None
+    temperature: float | None = Field(0.2, ge=0, le=2.0)  # null: do not send a temperature
+    max_tokens: int = Field(2000, ge=64)
     # Per-strategy risk limits. They go through the same risk engine and are logged with
     # every decision.
     risk_overrides: dict[str, Any] = Field(default_factory=dict)
@@ -207,7 +268,22 @@ class StrategyConfig(_Model):
     @model_validator(mode="after")
     def _typed_params(self) -> StrategyConfig:
         self.typed_params()  # fail at startup on a bad or misspelled parameter
+        llm_fields = {"provider": self.provider, "model": self.model, "prompt": self.prompt}
+        if self.is_llm:
+            missing = [key for key, value in llm_fields.items() if not value]
+            if missing:
+                raise ValueError(f"strategy {self.name}: {self.type} needs {', '.join(missing)}")
+            if not _PROMPT_RE.match(self.prompt or ""):
+                raise ValueError(f"strategy {self.name}: prompt must be a versioned name like 'trader_v1'")
+        else:
+            given = [key for key, value in llm_fields.items() if value]
+            if given:
+                raise ValueError(f"strategy {self.name}: {', '.join(given)} only apply to LLM strategies")
         return self
+
+    @property
+    def is_llm(self) -> bool:
+        return self.type in LLM_TYPES
 
     def typed_params(self) -> Any:
         return STRATEGY_PARAMS[self.type].model_validate(self.params)
@@ -244,6 +320,7 @@ class Settings(_Model):
     schedule: ScheduleConfig = ScheduleConfig()
     risk: RiskConfig = RiskConfig()
     costs: CostConfig = CostConfig()
+    providers: dict[str, ProviderConfig] = Field(default_factory=dict)
     strategies: list[StrategyConfig] = Field(default_factory=default_strategies)
 
     @field_validator("universe")
@@ -289,6 +366,11 @@ class Settings(_Model):
                 raise ValueError(f"strategy {strategy.name}: symbol must be in the universe")
             if strategy.type == "momentum" and strategy.typed_params().top_n > len(self.universe):
                 raise ValueError(f"strategy {strategy.name}: top_n exceeds the universe size")
+            if strategy.is_llm and strategy.provider not in self.providers:
+                raise ValueError(f"strategy {strategy.name}: unknown provider {strategy.provider!r}")
+        for name in self.providers:
+            if not _NAME_RE.match(name):
+                raise ValueError(f"invalid provider name {name!r}")
         return self
 
     @property

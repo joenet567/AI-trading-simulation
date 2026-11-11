@@ -33,15 +33,22 @@ def _trading_date(args: argparse.Namespace) -> date | None:
     return date.fromisoformat(args.date) if getattr(args, "date", None) else None
 
 
+def _strategies(runtime: Runtime, baselines_only: bool = False) -> list:
+    """Build the configured strategies. Fails here if a prompt changed under its version name."""
+    from .strategies import build_strategies
+
+    return build_strategies(
+        runtime.settings, secrets=runtime.secrets, prompts_dir=runtime.prompts_dir, baselines_only=baselines_only
+    )
+
+
 # --------------------------------------------------------------------------- setup and data
 
 
 def cmd_check(args: argparse.Namespace) -> int:
-    from .strategies import build_strategies
-
     runtime = _load(args)
     s = runtime.settings
-    strategies = build_strategies(s)
+    strategies = _strategies(runtime)
     print("Configuration OK (paper trading only).")
     print(f"  alpaca endpoint : {s.alpaca.base_url}  feed={s.alpaca.feed}")
     print(f"  database        : {runtime.db_path}")
@@ -49,6 +56,10 @@ def cmd_check(args: argparse.Namespace) -> int:
     print(f"  market symbol   : {s.market_symbol}")
     print(f"  job times (ET)  : decide {s.schedule.decide_time}, settle {s.schedule.settle_time}, mark {s.schedule.mark_time}")
     print(f"  strategies ({len(strategies)}) : {', '.join(st.name for st in strategies)}")
+    for st in strategies:
+        llm = st.describe().get("llm")
+        if llm:
+            print(f"    {st.name}: {llm['provider']} / {llm['model']} / prompt {llm['prompt']} ({llm['prompt_hash'][:12]})")
     print(f"  secrets present : {', '.join(runtime.secrets.names()) or '(none)'}  (values hidden)")
     return 0
 
@@ -112,12 +123,12 @@ def cmd_snapshot(args: argparse.Namespace) -> int:
 def _run_job(args: argparse.Namespace, job_name: str) -> int:
     from . import jobs
     from .data.alpaca_source import AlpacaSource
-    from .strategies import build_strategies
 
     runtime = _load(args)
+    strategies = _strategies(runtime)
     conn = open_db(runtime.db_path)
     try:
-        ctx = jobs.Context(runtime.settings, conn, AlpacaSource(runtime), build_strategies(runtime.settings))
+        ctx = jobs.Context(runtime.settings, conn, AlpacaSource(runtime), strategies)
         errors_before = conn.execute("SELECT COALESCE(MAX(id), 0) FROM errors").fetchone()[0]
         job: Callable[..., jobs.JobResult] = {"decide": jobs.run_decide, "settle": jobs.run_settle, "mark": jobs.run_mark}[job_name]
         result = job(ctx, utcnow(), _trading_date(args))
@@ -165,7 +176,8 @@ def cmd_replay(args: argparse.Namespace) -> int:
     conn = open_db(runtime.db_path)
     try:
         before = conn.total_changes
-        result = replay_decision(conn, args.decision_id)
+        live_provider = _live_provider(runtime, conn, args.decision_id) if args.call_llm else None
+        result = replay_decision(conn, args.decision_id, prompts_dir=runtime.prompts_dir, live_provider=live_provider)
         assert conn.total_changes == before, "replay must not write to the database"
     except KeyError as exc:
         print(f"error: {exc.args[0]}", file=sys.stderr)
@@ -173,7 +185,35 @@ def cmd_replay(args: argparse.Namespace) -> int:
     finally:
         conn.close()
     print(result.render())
-    return 0 if (result.proposal_matches and result.risk_matches) else 1
+    return 0 if (result.live or result.reproduced) else 1
+
+
+def _live_provider(runtime: Runtime, conn, decision_id: int):
+    """The real provider for an LLM decision, with the model and settings stored with it."""
+    from .llm.providers import build_provider
+    from .strategies import provider_config_for
+
+    row = conn.execute("SELECT strategy_config FROM decisions WHERE id = ?", (decision_id,)).fetchone()
+    if row is None:
+        raise KeyError(f"no decision with id {decision_id}")
+    llm = json.loads(row["strategy_config"]).get("llm")
+    if llm is None:
+        raise ConfigError("--call-llm only applies to decisions made by an LLM strategy")
+    config = provider_config_for(runtime.settings, llm["provider"])
+    return build_provider(llm["provider"], config, runtime.secrets, llm["model"], llm["temperature"], llm["max_tokens"])
+
+
+def cmd_lock_prompts(args: argparse.Namespace) -> int:
+    from .llm.prompts import LOCK_FILE, lock_prompts
+
+    runtime = _load(args)
+    added, kept = lock_prompts(runtime.prompts_dir)
+    for version in added:
+        print(f"locked   {version}")
+    for version in kept:
+        print(f"unchanged {version}")
+    print(f"{len(added)} added, {len(kept)} already locked in {runtime.prompts_dir / LOCK_FILE}")
+    return 0
 
 
 def cmd_reset_killswitch(args: argparse.Namespace) -> int:
@@ -212,7 +252,7 @@ def cmd_dry_run(args: argparse.Namespace) -> int:
         from .data.alpaca_source import AlpacaSource
 
         source = AlpacaSource(runtime)
-    run_dry_run(settings, source, db_path, args.days, now)
+    run_dry_run(settings, source, db_path, args.days, now, strategies=_strategies(runtime, args.baselines_only))
     return 0
 
 
@@ -255,7 +295,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     replay = sub.add_parser("replay", help="re-run a stored decision without touching any ledger")
     replay.add_argument("decision_id", type=int)
+    replay.add_argument("--call-llm", action="store_true", help="LLM decisions: call the model again instead of using the stored reply")
     replay.set_defaults(func=cmd_replay)
+
+    sub.add_parser("lock-prompts", help="register new prompt versions in prompts/prompts.lock").set_defaults(func=cmd_lock_prompts)
 
     reset = sub.add_parser("reset-killswitch", help="un-halt a strategy stopped by the kill switch")
     reset.add_argument("strategy")
@@ -265,6 +308,7 @@ def build_parser() -> argparse.ArgumentParser:
     dry.add_argument("--days", type=int, default=5)
     dry.add_argument("--db", default="data/dryrun.sqlite", help="separate database file, recreated on every dry run")
     dry.add_argument("--synthetic", action="store_true", help="use made-up prices instead of Alpaca (no keys needed)")
+    dry.add_argument("--baselines-only", action="store_true", help="skip LLM strategies (no model calls, no cost)")
     dry.set_defaults(func=cmd_dry_run)
     return parser
 
