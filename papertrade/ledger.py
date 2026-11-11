@@ -11,6 +11,7 @@ import json
 import sqlite3
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
+from math import fsum
 
 from .config import CostConfig
 from .data.ingest import DAILY, MINUTE
@@ -151,7 +152,7 @@ def value_account(conn: sqlite3.Connection, strategy: str, prices: dict[str, flo
     for symbol, (qty, last_price) in get_positions(conn, strategy).items():
         price = prices.get(symbol) or last_price
         quantities[symbol], used[symbol], values[symbol] = qty, price, qty * price
-    equity = account.cash + sum(values.values())
+    equity = account.cash + fsum(values.values())
     weights = {s: v / equity for s, v in values.items()} if equity > 0 else {}
     return Valuation(account.cash, quantities, used, values, equity, weights)
 
@@ -448,7 +449,7 @@ def fill_orders(
             record(order, bar, calc, None)
 
         buys = [(order, bar) for order, bar in ready if order["side"] == "buy"]
-        needed = sum(-compute_fill("buy", order["qty"], bar["open"], costs).cash_delta for order, bar in buys)
+        needed = fsum(-compute_fill("buy", order["qty"], bar["open"], costs).cash_delta for order, bar in buys)
         scale = 1.0
         if needed > cash + 1e-9:
             fixed = costs.fee_per_order * len(buys)
@@ -547,7 +548,7 @@ def mark_account(conn: sqlite3.Connection, strategy: str, trading_date: date, no
                 suspicious.append(f"{symbol}: {last_price:.4f} -> {price:.4f}")
             marks.append((symbol, qty, price, qty * price))
 
-        positions_value = sum(value for *_, value in marks)
+        positions_value = fsum(value for *_, value in marks)
         equity = account.cash + positions_value
         previous = conn.execute(
             "SELECT equity, peak_equity FROM equity_curve WHERE strategy = ? AND trading_date < ? ORDER BY trading_date DESC LIMIT 1",

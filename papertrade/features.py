@@ -19,6 +19,7 @@ import math
 import sqlite3
 from collections.abc import Mapping
 from datetime import UTC, date, datetime, timedelta
+from math import fsum
 
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field
@@ -147,13 +148,13 @@ def portfolio_state(
     hwm_equity: float,
 ) -> PortfolioState:
     """Summarise an account. Weights are rounded to 1bp and always sum to 1 with cash."""
-    equity = cash + sum(position_values.values())
+    equity = cash + fsum(position_values.values())
     weights = (
         {s: round(v / equity, 4) for s, v in sorted(position_values.items()) if abs(v) > 1e-9}
         if equity > 0
         else {}
     )
-    overshoot = round(sum(weights.values()) - 1.0, 4)
+    overshoot = round(fsum(weights.values()) - 1.0, 4)
     if overshoot > 0:
         # Rounding a fully invested account can push the total past 1 (and cash below 0).
         # Take the excess off the largest position so the displayed weights stay consistent.
@@ -164,7 +165,7 @@ def portfolio_state(
         cash=round(cash, 2),
         equity=round(equity, 2),
         weights=weights,
-        cash_weight=max(round(1.0 - sum(weights.values()), 4), 0.0),
+        cash_weight=max(round(1.0 - fsum(weights.values()), 4), 0.0),
         pnl_since_start=round(equity - initial_cash, 2),
         pnl_since_start_pct=round((equity / initial_cash - 1.0) * 100, 2),
         drawdown_from_peak_pct=round((1.0 - equity / peak) * 100, 2) if peak > 0 else 0.0,

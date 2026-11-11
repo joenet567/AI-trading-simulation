@@ -71,7 +71,7 @@ def test_hold_never_fails_even_when_rounded_weights_overshoot():
 
     crooked = portfolio.model_copy(update={"weights": {f"S{i}": 0.1429 for i in range(7)}, "cash_weight": -0.0003})
     held = Proposal.hold(crooked)
-    assert held.is_hold and held.cash_weight == 0.0 and sum(held.target_weights.values()) == pytest.approx(1.0)
+    assert held.is_hold and held.cash_weight == pytest.approx(0.0, abs=1e-9) and sum(held.target_weights.values()) == pytest.approx(1.0)
 
 
 # ------------------------------------------------------------------ rebalancing rule

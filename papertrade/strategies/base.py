@@ -11,6 +11,7 @@ from __future__ import annotations
 import math
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
+from math import fsum
 from typing import Any, ClassVar
 
 from pydantic import BaseModel, ConfigDict, model_validator
@@ -47,7 +48,7 @@ class Proposal(BaseModel):
                 raise ValueError(f"weight for {symbol} must be between 0 and 1, got {weight}")
         if not 0.0 <= self.cash_weight <= 1.0:
             raise ValueError(f"cash_weight must be between 0 and 1, got {self.cash_weight}")
-        total = sum(values)
+        total = fsum(values)
         if abs(total - 1.0) > SUM_TOLERANCE:
             raise ValueError(f"weights plus cash must sum to 1, got {total:.6f}")
         return self
@@ -56,10 +57,10 @@ class Proposal(BaseModel):
     def from_weights(cls, weights: Mapping[str, float], note: str = "") -> Proposal:
         """Build from ticker weights; whatever is left over is cash."""
         cleaned = {s: round(float(w), 6) for s, w in weights.items() if float(w) > 5e-7}
-        cash = round(1.0 - sum(cleaned.values()), 6)
+        cash = round(1.0 - fsum(cleaned.values()), 6)
         if -1e-5 < cash < 0:  # rounding only; a real overshoot fails validation below
             cash = 0.0
-            scale = 1.0 / sum(cleaned.values())
+            scale = 1.0 / fsum(cleaned.values())
             cleaned = {s: w * scale for s, w in cleaned.items()}
         return cls(target_weights=cleaned, cash_weight=cash, note=note)
 
@@ -71,11 +72,11 @@ class Proposal(BaseModel):
         risk engine uses the account's exact weights when ``is_hold`` is set.
         """
         weights = {s: min(max(float(w), 0.0), 1.0) for s, w in portfolio.weights.items()}
-        total = sum(weights.values())
+        total = fsum(weights.values())
         if total > 1.0:
             weights = {s: w / total for s, w in weights.items()}
-            total = sum(weights.values())
-        return cls(target_weights=weights, cash_weight=min(max(1.0 - total, 0.0), 1.0), is_hold=True, note=note)
+            total = fsum(weights.values())
+        return cls(target_weights=weights, cash_weight=min(max(round(1.0 - total, 9), 0.0), 1.0), is_hold=True, note=note)
 
     @classmethod
     def all_cash(cls, note: str = "") -> Proposal:

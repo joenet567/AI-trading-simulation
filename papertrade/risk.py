@@ -1,7 +1,9 @@
 """The risk engine. Every strategy's proposal passes through :func:`apply_risk`.
 
 It is a pure function of (proposal, account state, limits): no database, no clock. The
-inputs are stored with each decision, so any decision can be replayed exactly.
+inputs are stored with each decision, so any decision can be replayed exactly. Sums use
+``math.fsum`` so the result does not depend on the Python version (the built-in ``sum``
+of floats changed in 3.12).
 
 Order of checks:
 
@@ -26,6 +28,8 @@ not trades: they are dropped without being logged as an intervention.
 """
 
 from __future__ import annotations
+
+from math import fsum
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -97,9 +101,9 @@ def _result(
     weights = {s: w for s, w in weights.items() if w > EPS}
     return RiskDecision(
         approved_weights=weights,
-        approved_cash_weight=1.0 - sum(weights.values()),
+        approved_cash_weight=1.0 - fsum(weights.values()),
         trades=trades,
-        turnover=sum(abs(d) for d in trades.values()),
+        turnover=fsum(abs(d) for d in trades.values()),
         interventions=interventions,
         halt=halt,
     )
@@ -164,7 +168,7 @@ def apply_risk(proposal: Proposal, state: RiskState, cfg: RiskConfig) -> RiskDec
                 Intervention(rule=MAX_WEIGHT, symbol=symbol, before=target[symbol], after=cfg.max_weight_per_ticker)
             )
             target[symbol] = cfg.max_weight_per_ticker
-    gross = sum(target.values())
+    gross = fsum(target.values())
     if gross > cfg.max_gross_exposure + EPS:
         interventions.append(Intervention(rule=GROSS_EXPOSURE, before=gross, after=cfg.max_gross_exposure))
         scale = cfg.max_gross_exposure / gross
@@ -175,7 +179,7 @@ def apply_risk(proposal: Proposal, state: RiskState, cfg: RiskConfig) -> RiskDec
     trades = _drop_small(trades, cfg.min_trade_weight, interventions, "below minimum trade size")
 
     # 6. Turnover cap.
-    turnover = sum(abs(d) for d in trades.values())
+    turnover = fsum(abs(d) for d in trades.values())
     exempt = cfg.turnover_exempt_when_all_cash and not current
     if turnover > cfg.max_daily_turnover + EPS and not exempt:
         interventions.append(
@@ -190,8 +194,8 @@ def apply_risk(proposal: Proposal, state: RiskState, cfg: RiskConfig) -> RiskDec
 
     # 7. Cash limit: never spend more than the account has.
     for _ in range(len(trades) + 1):
-        buys = sum(d for d in trades.values() if d > 0)
-        excess = sum(current.values()) + sum(trades.values()) - cfg.max_gross_exposure
+        buys = fsum(d for d in trades.values() if d > 0)
+        excess = fsum(current.values()) + fsum(trades.values()) - cfg.max_gross_exposure
         if excess <= EPS or buys <= EPS:
             break
         scale = max(0.0, (buys - excess) / buys)
