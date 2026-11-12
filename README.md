@@ -56,7 +56,8 @@ python -m papertrade dry-run --synthetic --days 10
 python -m papertrade report --db data/dryrun.sqlite
 ```
 
-Then with real data:
+Then with real data. `python3 scripts/setup.py` does all of this in one go, asking for your
+keys with hidden input; or step by step:
 
 ```bash
 cp .env.example .env                     # add your Alpaca PAPER keys (key ID starts with PK)
@@ -387,6 +388,7 @@ papertrade/
   discord.py mirror.py scheduler.py replay.py dryrun.py cli.py
   dashboard/           read-only monitoring page: queries.py, server.py, static/
 docs/USAGE.md          step-by-step guide: setup, running unattended, monitoring, troubleshooting
+scripts/setup.py       one-command setup on your own computer
 prompts/               trader_v1.md, analyst_v1.md, prompts.lock
 deploy/systemd/        service and timer units
 tests/                 pytest suite; LLM and market data are faked, sockets are blocked
