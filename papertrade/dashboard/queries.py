@@ -430,10 +430,11 @@ def health_checks(conn: sqlite3.Connection, runtime: Runtime, now: datetime) -> 
     # 1. Did every job run?
     first = _first_session_with_runs(conn)
     if first is None or latest is None:
-        checks.append(_check(
-            "jobs", "info", "No job has run yet",
-            "Start the scheduler, or run `python -m papertrade decide` before the open.", section="jobs",
-        ))  # fmt: skip
+        detail = "Start the scheduler, or run `python -m papertrade decide` before the open."
+        dry = runtime.resolve("data/dryrun.sqlite")
+        if db_mode == "live" and dry.is_file():
+            detail += " To look at your dry run instead, start the dashboard with `--db data/dryrun.sqlite`."
+        checks.append(_check("jobs", "info", "No job has run yet", detail, section="jobs"))
     else:
         days = _sessions(conn, first, latest)
         runs = _job_runs(conn, days)

@@ -562,12 +562,83 @@ def test_cli_dashboard_command(tmp_path, monkeypatch, capsys):
     (tmp_path / "config.yaml").write_text("universe: [AAA, BBB, SPY]\n", encoding="utf-8")
     seen = {}
 
-    def fake_serve(runtime, db_path, host, port, allow_hosts):
-        seen.update(db=db_path, host=host, port=port, allow=allow_hosts)
+    def fake_serve(runtime, db_path, host, port, allow_hosts, open_browser=False):
+        seen.update(db=db_path, host=host, port=port, allow=allow_hosts, browser=open_browser)
         return 0
 
     monkeypatch.setattr("papertrade.dashboard.server.serve", fake_serve)
+    monkeypatch.setattr("papertrade.cli.sys.platform", "linux")
     assert main(["--config", str(tmp_path / "config.yaml"), "dashboard"]) == 0
-    assert seen == {"db": tmp_path / "data" / "papertrade.sqlite", "host": "127.0.0.1", "port": 8050, "allow": []}
+    assert seen == {"db": tmp_path / "data" / "papertrade.sqlite", "host": "127.0.0.1", "port": 8050, "allow": [], "browser": False}
     assert main(["--config", str(tmp_path / "config.yaml"), "dashboard", "--db", "data/dryrun.sqlite", "--port", "9000", "--host", "0.0.0.0", "--allow-host", "pi.local"]) == 0
-    assert seen == {"db": tmp_path / "data" / "dryrun.sqlite", "host": "0.0.0.0", "port": 9000, "allow": ["pi.local"]}
+    assert seen == {"db": tmp_path / "data" / "dryrun.sqlite", "host": "0.0.0.0", "port": 9000, "allow": ["pi.local"], "browser": False}
+
+    # Windows and macOS open a browser tab unless told not to; Linux never does.
+    monkeypatch.setattr("papertrade.cli.sys.platform", "win32")
+    main(["--config", str(tmp_path / "config.yaml"), "dashboard"])
+    assert seen["browser"] is True
+    main(["--config", str(tmp_path / "config.yaml"), "dashboard", "--no-browser"])
+    assert seen["browser"] is False
+
+
+class _FakeServer:
+    server_address = ("127.0.0.1", 8050)
+
+    def serve_forever(self):
+        raise KeyboardInterrupt
+
+    def server_close(self):
+        pass
+
+
+def test_serve_explains_what_to_do_and_points_to_the_dry_run(tmp_path, monkeypatch):
+    runtime = Runtime(settings=make_settings(), secrets=Secrets({}), root=tmp_path)
+    (tmp_path / "data").mkdir()
+    open_db(tmp_path / "data" / "dryrun.sqlite").close()
+    monkeypatch.setattr("papertrade.dashboard.server.make_server", lambda *a, **k: _FakeServer())
+    opened = []
+    monkeypatch.setattr("papertrade.dashboard.server.webbrowser.open", opened.append)
+    from papertrade.dashboard.server import serve
+
+    lines: list[str] = []
+    assert serve(runtime, tmp_path / "data" / "papertrade.sqlite", out=lines.append, open_browser=True) == 0
+    text = "\n".join(lines)
+    assert "Dashboard running at http://127.0.0.1:8050/" in text and "Keep this window open" in text
+    assert "(this file does not exist yet)" in text and "add --db data/dryrun.sqlite" in text
+    assert opened == ["http://127.0.0.1:8050/"] and lines[-1] == "Dashboard stopped."
+
+    # The page says the same when it cannot find the database.
+    body = json.loads(DashboardApp(runtime, tmp_path / "data" / "papertrade.sqlite").handle("/api/overview").body)
+    assert "dryrun.sqlite" in body["hint"] and "init-db" in body["hint"]
+
+    # No hint when looking at the dry run itself.
+    lines.clear()
+    serve(runtime, tmp_path / "data" / "dryrun.sqlite", out=lines.append)
+    assert not any("dryrun.sqlite instead" in line or "add --db" in line for line in lines)
+
+
+def test_serve_explains_a_busy_port(tmp_path):
+    import socket
+
+    runtime = Runtime(settings=make_settings(), secrets=Secrets({}), root=tmp_path)
+    blocker = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    blocker.bind(("127.0.0.1", 0))
+    blocker.listen()
+    port = blocker.getsockname()[1]
+    try:
+        from papertrade.dashboard.server import serve
+
+        lines: list[str] = []
+        assert serve(runtime, tmp_path / "x.sqlite", "127.0.0.1", port, out=lines.append) == 2
+        assert f"cannot listen on port {port}" in lines[0] and f"--port {port + 1}" in lines[0]
+    finally:
+        blocker.close()
+
+
+def test_the_empty_experiment_database_points_to_the_dry_run(tmp_path):
+    (tmp_path / "data").mkdir()
+    open_db(tmp_path / "data" / "papertrade.sqlite").close()
+    open_db(tmp_path / "data" / "dryrun.sqlite").close()
+    app = DashboardApp(Runtime(settings=make_settings(), secrets=Secrets({}), root=tmp_path), tmp_path / "data" / "papertrade.sqlite", clock=lambda: NOW)
+    checks = {c["id"]: c for c in json.loads(app.handle("/api/overview").body)["checks"]}
+    assert checks["jobs"]["title"] == "No job has run yet" and "--db data/dryrun.sqlite" in checks["jobs"]["detail"]

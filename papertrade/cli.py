@@ -355,7 +355,9 @@ def cmd_dashboard(args: argparse.Namespace) -> int:
 
     runtime = _load(args)
     db_path = runtime.resolve(args.db) if args.db else runtime.db_path
-    return serve(runtime, db_path, args.host, args.port, args.allow_host)
+    # Open a browser tab on desktops; never on Linux, where this may be a headless server.
+    open_browser = not args.no_browser and sys.platform in ("win32", "darwin")
+    return serve(runtime, db_path, args.host, args.port, args.allow_host, open_browser=open_browser)
 
 
 def cmd_dry_run(args: argparse.Namespace) -> int:
@@ -446,6 +448,7 @@ def build_parser() -> argparse.ArgumentParser:
     dash.add_argument("--port", type=int, default=8050)
     dash.add_argument("--db", default=None, help="another database file, e.g. data/dryrun.sqlite")
     dash.add_argument("--allow-host", action="append", default=[], metavar="NAME", help="extra host name the browser may use (repeatable)")
+    dash.add_argument("--no-browser", action="store_true", help="do not open a browser tab (Windows and macOS open one by default)")
     dash.set_defaults(func=cmd_dashboard)
 
     dry = sub.add_parser("dry-run", help="replay the last N sessions to test the plumbing (NOT a valid evaluation)")

@@ -22,6 +22,7 @@ import logging
 import math
 import socket
 import sqlite3
+import webbrowser
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import date, datetime
@@ -187,11 +188,9 @@ class DashboardApp:
 
     def _call(self, handler: Callable[..., Any], params: dict[str, str]) -> Any:
         if not self.db_path.is_file():
-            raise ApiError(
-                503,
-                f"No database at {self.db_path} yet.",
-                "Run `python -m papertrade init-db`, or start the scheduler; this page fills in once the first job has run.",
-            )
+            hint = "Run `python -m papertrade init-db`, or start the scheduler; this page fills in once the first job has run."
+            dry = dry_run_hint(self.runtime, self.db_path)
+            raise ApiError(503, f"No database at {self.db_path} yet.", f"{dry} {hint}" if dry else hint)
         try:
             conn = q.connect_readonly(self.db_path)
         except sqlite3.Error as exc:
@@ -287,6 +286,24 @@ def make_server(
     return server
 
 
+def dry_run_hint(runtime: Runtime, db_path: Path) -> str | None:
+    """A pointer to the dry-run database when the one being shown has nothing in it yet."""
+    dry = runtime.resolve("data/dryrun.sqlite")
+    if not dry.is_file() or dry.resolve() == Path(db_path).resolve():
+        return None
+    if Path(db_path).is_file():
+        try:
+            conn = q.connect_readonly(db_path)
+            try:
+                if conn.execute("SELECT COUNT(*) FROM job_runs").fetchone()[0]:
+                    return None
+            finally:
+                conn.close()
+        except sqlite3.Error:
+            pass
+    return "Nothing has run in this database yet. To look at your dry run instead, add `--db data/dryrun.sqlite`."
+
+
 def serve(
     runtime: Runtime,
     db_path: Path | None = None,
@@ -294,13 +311,26 @@ def serve(
     port: int = DEFAULT_PORT,
     allow_hosts: Iterable[str] = (),
     out: Callable[[str], None] = print,
+    open_browser: bool = False,
 ) -> int:
     app = DashboardApp(runtime, db_path)
-    server = make_server(app, host, port, allow_hosts)
+    try:
+        server = make_server(app, host, port, allow_hosts)
+    except OSError as exc:
+        out(
+            f"error: cannot listen on port {port} ({exc.strerror or exc}). Another program, or a dashboard that is "
+            f"already running, may be using it. Close that, or use another port: --port {port + 1}"
+        )
+        return 2
     bound_port = server.server_address[1]
     shown_host = "127.0.0.1" if host in ("", "0.0.0.0") else ("[::1]" if host == "::" else (f"[{host}]" if ":" in host else host))
-    out(f"Dashboard: http://{shown_host}:{bound_port}/")
-    out(f"Read-only view of {app.db_path}. Stop with Ctrl-C.")
+    url = f"http://{shown_host}:{bound_port}/"
+    out(f"Dashboard running at {url}")
+    out("Open that address in your browser. Keep this window open while you use it; press Ctrl-C here to stop it.")
+    out(f"Showing {app.db_path}" + ("" if app.db_path.is_file() else " (this file does not exist yet)"))
+    hint = dry_run_hint(runtime, app.db_path)
+    if hint:
+        out(hint.replace("`", ""))
     if not is_loopback(host):
         out(
             "Warning: the dashboard has no login. Anyone who can reach this address can see every decision, prompt and reply.\n"
@@ -309,6 +339,11 @@ def serve(
         if host in ("0.0.0.0", "::"):
             out("Browsers must use one of these names in the address bar: " + ", ".join(sorted(allowed_host_names(host, allow_hosts)))
                 + ". Add the machine's address with --allow-host.")  # fmt: skip
+    if open_browser:
+        try:
+            webbrowser.open(url)
+        except Exception:  # no browser available: the address is printed above
+            pass
     try:
         server.serve_forever()
     except KeyboardInterrupt:
