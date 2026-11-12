@@ -28,6 +28,9 @@ papertrade = "papertrade.cli:main"
 [tool.setuptools.packages.find]
 include = ["papertrade*"]
 
+[tool.setuptools.package-data]
+"papertrade.dashboard" = ["static/*"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"

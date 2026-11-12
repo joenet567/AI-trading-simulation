@@ -42,7 +42,7 @@ def test_check_reports_paper_only_and_hides_secret_values(project, capsys):
     "command",
     [["check"], ["init-db"], ["ingest"], ["snapshot"], ["decide"], ["settle"], ["mark"], ["status"],
      ["replay", "1"], ["reset-killswitch", "momentum"], ["dry-run", "--synthetic"], ["lock-prompts"],
-     ["report"], ["scheduler"]],
+     ["report"], ["scheduler"], ["dashboard"]],
 )  # fmt: skip
 def test_every_command_refuses_to_start_with_a_non_paper_url(project, capsys, command):
     (project / "config.yaml").write_text(CONFIG + "alpaca:\n  base_url: https://api.alpaca.markets\n", encoding="utf-8")

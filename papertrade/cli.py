@@ -349,6 +349,15 @@ def cmd_reset_killswitch(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_dashboard(args: argparse.Namespace) -> int:
+    """Serve the read-only monitoring dashboard. Needs no API keys."""
+    from .dashboard.server import serve
+
+    runtime = _load(args)
+    db_path = runtime.resolve(args.db) if args.db else runtime.db_path
+    return serve(runtime, db_path, args.host, args.port, args.allow_host)
+
+
 def cmd_dry_run(args: argparse.Namespace) -> int:
     from .dryrun import run_dry_run
 
@@ -431,6 +440,13 @@ def build_parser() -> argparse.ArgumentParser:
     report.add_argument("--daily", default=None, metavar="DATE", help="print the daily report for one date instead")
     report.add_argument("--send", action="store_true", help="with --daily: also post it to Discord")
     report.set_defaults(func=cmd_report)
+
+    dash = sub.add_parser("dashboard", help="read-only monitoring dashboard in the browser")
+    dash.add_argument("--host", default="127.0.0.1", help="address to listen on (default: this machine only)")
+    dash.add_argument("--port", type=int, default=8050)
+    dash.add_argument("--db", default=None, help="another database file, e.g. data/dryrun.sqlite")
+    dash.add_argument("--allow-host", action="append", default=[], metavar="NAME", help="extra host name the browser may use (repeatable)")
+    dash.set_defaults(func=cmd_dashboard)
 
     dry = sub.add_parser("dry-run", help="replay the last N sessions to test the plumbing (NOT a valid evaluation)")
     dry.add_argument("--days", type=int, default=5)

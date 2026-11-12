@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Paper trading monitor</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/style.css">
+  <script type="module" src="/static/app.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="masthead wrap">
+    <div class="masthead-title">
+      <h1 id="title">Paper trading monitor</h1>
+      <p id="subtitle" class="secondary">Connecting to the database…</p>
+    </div>
+    <div class="masthead-tools">
+      <p id="updated" class="muted" aria-live="polite"></p>
+      <button type="button" id="refresh">Refresh now</button>
+      <label class="check"><input type="checkbox" id="auto" checked> Refresh every minute</label>
+      <button type="button" id="theme">Dark theme</button>
+    </div>
+  </header>
+
+  <div class="wrap">
+    <p id="banner" class="banner" hidden></p>
+  </div>
+
+  <main id="main" class="wrap">
+    <section id="run" aria-labelledby="run-heading">
+      <h2 id="run-heading">Latest run</h2>
+      <p id="run-date" class="secondary"></p>
+      <ol id="steps" class="steps" aria-label="Daily jobs"></ol>
+      <p id="next" class="secondary"></p>
+
+      <h3 class="subhead" id="checks-heading">Checks</h3>
+      <p id="checks-summary" class="checks-summary"></p>
+      <ul id="checks" class="checks" aria-labelledby="checks-heading"></ul>
+
+      <details id="market" class="disclosure">
+        <summary>Market data by symbol</summary>
+        <div id="market-body" class="disclosure-body"></div>
+      </details>
+      <details id="database" class="disclosure">
+        <summary>Database, calendar and corporate actions</summary>
+        <div id="database-body" class="disclosure-body"></div>
+      </details>
+    </section>
+
+    <nav class="bar" aria-label="Sections and date range">
+      <ul class="bar-links">
+        <li><a href="#performance">Performance</a></li>
+        <li><a href="#strategy">Strategy</a></li>
+        <li><a href="#decisions">Decisions</a></li>
+        <li><a href="#llm">LLM</a></li>
+        <li><a href="#risk">Risk engine</a></li>
+        <li><a href="#errors">Errors</a></li>
+        <li><a href="#jobs">Job history</a></li>
+      </ul>
+      <div class="range" role="group" aria-label="Sessions shown below">
+        <span class="muted">Show</span>
+        <button type="button" data-range="5" aria-pressed="false">5 sessions</button>
+        <button type="button" data-range="20" aria-pressed="false">20</button>
+        <button type="button" data-range="60" aria-pressed="false">60</button>
+        <button type="button" data-range="all" aria-pressed="false">All</button>
+      </div>
+    </nav>
+    <p id="range-note" class="muted range-note"></p>
+
+    <section id="performance" aria-labelledby="performance-heading">
+      <h2 id="performance-heading">Performance</h2>
+      <p id="verdict" class="verdict"></p>
+      <p id="verdict-note" class="secondary measure"></p>
+      <div class="panel">
+        <div class="panel-head">
+          <h3 class="subhead">Total return after costs</h3>
+          <div id="legend" class="legend" aria-label="Show or hide a line"></div>
+        </div>
+        <div id="equity-chart" class="chart"></div>
+        <button type="button" class="link" id="equity-table-toggle" aria-expanded="false" aria-controls="equity-table">Show as a table</button>
+        <div id="equity-table" class="table-wrap" hidden></div>
+      </div>
+      <div class="panel">
+        <h3 class="subhead">Leaderboard</h3>
+        <div id="leaderboard" class="table-wrap"></div>
+        <ul id="leaderboard-notes" class="notes"></ul>
+      </div>
+    </section>
+
+    <section id="strategy" aria-labelledby="strategy-heading">
+      <div class="section-head">
+        <h2 id="strategy-heading">Strategy</h2>
+        <label class="field">Strategy <select id="strategy-select"></select></label>
+      </div>
+      <div id="strategy-body"></div>
+    </section>
+
+    <section id="decisions" aria-labelledby="decisions-heading">
+      <div class="section-head">
+        <h2 id="decisions-heading">Decisions</h2>
+        <div class="field-row">
+          <label class="field">Strategy <select id="decision-strategy"></select></label>
+          <label class="check"><input type="checkbox" id="decision-problems"> Only decisions with a problem</label>
+        </div>
+      </div>
+      <p class="secondary measure">One row per strategy per session. A problem means the strategy was held after a failure, a risk limit changed its proposal, or an order never filled. Open a row for the full record.</p>
+      <div id="decisions-body"></div>
+    </section>
+
+    <section id="llm" aria-labelledby="llm-heading">
+      <h2 id="llm-heading">LLM</h2>
+      <div id="llm-body"></div>
+    </section>
+
+    <section id="risk" aria-labelledby="risk-heading">
+      <h2 id="risk-heading">Risk engine</h2>
+      <p class="secondary measure">How many decisions each rule changed. Every strategy goes through the same rules.</p>
+      <div id="risk-body"></div>
+    </section>
+
+    <section id="errors" aria-labelledby="errors-heading">
+      <div class="section-head">
+        <h2 id="errors-heading">Errors</h2>
+        <label class="field">Kind <select id="error-kind"></select></label>
+      </div>
+      <div id="errors-body"></div>
+    </section>
+
+    <section id="jobs" aria-labelledby="jobs-heading">
+      <h2 id="jobs-heading">Job history</h2>
+      <div id="jobs-body"></div>
+    </section>
+  </main>
+
+  <footer class="wrap footer">
+    <p class="muted">Read-only. This page never places orders, calls a model or changes the database. Simulated money only.</p>
+  </footer>
+
+  <dialog id="decision-dialog" aria-labelledby="dialog-title">
+    <div class="dialog-head">
+      <h2 id="dialog-title">Decision</h2>
+      <button type="button" id="dialog-close">Close</button>
+    </div>
+    <div id="dialog-body" class="dialog-body"></div>
+  </dialog>
+
+  <div id="tooltip" class="tooltip" role="tooltip" hidden></div>
+</body>
+</html>

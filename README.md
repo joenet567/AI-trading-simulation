@@ -2,10 +2,14 @@
 
 A paper-trading harness for testing whether an LLM making trading decisions can beat simple
 baseline strategies after trading costs. It uses live US market data and **simulated money
-only**. It is a scheduled backend: no chat interface, no web UI.
+only**. It is a scheduled backend with no chat interface. An optional, read-only dashboard
+shows what it is doing.
 
 Public tests so far suggest most LLMs lose money and overtrade, so the aim here is a fair,
 fully logged experiment, not a money-maker.
+
+**Step-by-step instructions for setting up, running and monitoring an experiment are in
+[docs/USAGE.md](docs/USAGE.md).** This README explains how the system works.
 
 ## How it works
 
@@ -61,6 +65,7 @@ python -m papertrade ingest              # about one year of daily bars, news, c
 python -m papertrade snapshot            # look at what a strategy would see right now
 python -m papertrade dry-run --days 5 --baselines-only   # last 5 real sessions, no LLM calls
 python -m papertrade scheduler           # run unattended (see below)
+python -m papertrade dashboard           # read-only monitoring page on http://127.0.0.1:8050/
 ```
 
 ## Configuration
@@ -286,6 +291,50 @@ strategy's equity, day return, total return and drawdown next to the baselines, 
 risk interventions, invalid LLM outputs and errors. Every logged error also triggers an
 immediate alert.
 
+## Dashboard
+
+```bash
+python -m papertrade dashboard [--port 8050] [--db PATH] [--host H --allow-host NAME]
+```
+
+A read-only monitoring page for the experiment (or a dry run, with `--db data/dryrun.sqlite`).
+It shows:
+
+- **Latest run:** whether last night's decide, settle and mark ran, and when the next job is,
+  in New York time and your own.
+- **Checks:**
+  - missing or skipped jobs
+  - stale market data
+  - errors in the last 24 hours
+  - halted strategies and strategies close to the kill switch
+  - orders stuck in the queue
+  - LLM failures
+  - prompts that no longer match the lock (the next decide would refuse to run)
+  - schema mismatch
+  - Discord delivery
+- **Performance:** a one-sentence verdict for the LLM, and every strategy's return after
+  costs drawn over the spread of the random agents. There is a table view and a sortable
+  leaderboard.
+- **Detail views:**
+  - per-strategy holdings, distance below peak and risk-engine activity
+  - every decision with its proposal against the approved weights, orders, fills, the model's
+    raw reply and the hashed snapshot, plus a replay check
+  - LLM reliability, latency and cost
+  - risk-engine rules by strategy
+  - errors with tracebacks
+  - the job history
+
+How it is built and kept safe:
+
+- It uses the standard library HTTP server and plain JavaScript, with nothing loaded from the
+  network.
+- It opens the database read-only and never calls Alpaca, a model or Discord, so it can run
+  next to the scheduler at any time. It needs no API keys.
+- It binds to 127.0.0.1 and has no login. Use an SSH tunnel to view it from elsewhere.
+- Requests with an unexpected `Host` header are refused, which blocks DNS rebinding.
+- A strict Content-Security-Policy applies, and all data is inserted as text, because
+  headlines and model replies are untrusted.
+
 ## Replay and audit
 
 ```bash
@@ -336,6 +385,8 @@ papertrade/
   jobs.py              decide, settle, mark
   reporting.py         metrics and the daily report
   discord.py mirror.py scheduler.py replay.py dryrun.py cli.py
+  dashboard/           read-only monitoring page: queries.py, server.py, static/
+docs/USAGE.md          step-by-step guide: setup, running unattended, monitoring, troubleshooting
 prompts/               trader_v1.md, analyst_v1.md, prompts.lock
 deploy/systemd/        service and timer units
 tests/                 pytest suite; LLM and market data are faked, sockets are blocked
@@ -436,6 +487,16 @@ Choices made where the spec left room. All are configurable unless noted.
 36. **Sharpe uses a risk-free rate of 0 by default** (`reporting.risk_free_rate`).
 37. **The dry run always uses its own database** and never notifies or mirrors.
 38. **Sums use `math.fsum`** so results do not depend on the Python version.
+39. **A web dashboard was added on request, against the original "no web UI" rule**, so it
+    is kept apart from the pipeline:
+    - optional and read-only: the jobs do not import it, and it cannot change the experiment
+    - standard library only, no web framework
+    - local by default: it binds to 127.0.0.1
+40. **Dashboard health thresholds** (not configurable):
+    - a job counts as missing 20 minutes after its scheduled time
+    - a strategy is flagged at two thirds of its kill-switch drawdown
+    - errors are counted over the last 24 hours (over the whole run for a dry-run database)
+    - LLM failures are counted over the last 5 sessions with LLM decisions
 
 ## Not verified against live services
 
@@ -451,5 +512,8 @@ worth watching in the first days:
   documentation, and are tested against a mocked transport only.
 - **Discord and the paper-account mirror** are tested with fakes.
 - **systemd units** are provided as written and have not been run.
+- **The dashboard** is tested with pytest (endpoints, the read-only guarantee, the HTTP layer)
+  and was checked in Chromium on a synthetic demo database, in light and dark themes and at
+  phone width. It has not been checked in Safari or Firefox.
 
 `dry-run --days 5` with your keys exercises the Alpaca path end to end before the experiment starts.
