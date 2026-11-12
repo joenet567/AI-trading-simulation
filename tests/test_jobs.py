@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import date, timedelta
+from datetime import date
 
 import pytest
 
@@ -475,3 +475,18 @@ def test_data_delay_flag_gives_a_strategy_older_market_data(conn):
     # Orders are still sized from the real latest close, whatever the snapshot was allowed to see.
     prices = {r["strategy"]: r["ref_price"] for r in conn.execute("SELECT strategy, ref_price FROM orders WHERE symbol = 'AAA'")}
     assert prices["fresh"] == prices["lagged"] == steady("AAA", DAYS.index(T0) - 1)
+
+
+def test_an_order_dropped_at_fill_time_is_reported(world):
+    conn = world.conn
+    run_day(world, T0)
+    # buy_hold_spy is fully invested: a further buy cannot be funded and is dropped, not silently ignored.
+    from tests.helpers import put_minute, put_order
+
+    put_order(conn, "buy_hold_spy", T1, "AAA", "buy", 10.0)
+    put_minute(conn, "AAA", ny(T1, "09:30"), 100.0)
+    result = run_settle(world, ny(T1, "09:35"), T1)
+    assert result.counts["expired"] == 1
+    error = conn.execute("SELECT kind, strategy, message FROM errors").fetchone()
+    assert (error["kind"], error["strategy"]) == ("order_expired", "buy_hold_spy") and "not enough cash" in error["message"]
+    assert ledger.get_account(conn, "buy_hold_spy").cash >= 0

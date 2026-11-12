@@ -41,7 +41,8 @@ def test_check_reports_paper_only_and_hides_secret_values(project, capsys):
 @pytest.mark.parametrize(
     "command",
     [["check"], ["init-db"], ["ingest"], ["snapshot"], ["decide"], ["settle"], ["mark"], ["status"],
-     ["replay", "1"], ["reset-killswitch", "momentum"], ["dry-run", "--synthetic"], ["lock-prompts"]],
+     ["replay", "1"], ["reset-killswitch", "momentum"], ["dry-run", "--synthetic"], ["lock-prompts"],
+     ["report"], ["scheduler"]],
 )  # fmt: skip
 def test_every_command_refuses_to_start_with_a_non_paper_url(project, capsys, command):
     (project / "config.yaml").write_text(CONFIG + "alpaca:\n  base_url: https://api.alpaca.markets\n", encoding="utf-8")
@@ -239,3 +240,220 @@ def test_baselines_only_dry_run_makes_no_model_calls(llm_project, capsys):
     assert run(llm_project, "--log-level", "ERROR", "dry-run", "--synthetic", "--days", "2", "--baselines-only") == 0
     out = capsys.readouterr().out
     assert "errors logged: 0" in out and "llm_trader_local" not in out and "equal_weight" in out
+
+
+# ------------------------------------------------------------------ report, Discord, scheduler, mirror
+
+
+class Traded:
+    """A project directory plus the fake clock and market driving it."""
+
+    def __init__(self, path, clock, market):
+        self.path, self.clock, self.market = path, clock, market
+
+    def __truediv__(self, other):
+        return self.path / other
+
+
+class FakeNotifier:
+    instances: list["FakeNotifier"] = []
+
+    def __init__(self, url):
+        self.url, self.sent, self.alerts, self.deliver = url, [], [], True
+        FakeNotifier.instances.append(self)
+
+    def send(self, text):
+        self.sent.append(text)
+        return self.deliver
+
+    def alert(self, message):
+        self.alerts.append(message)
+
+
+@pytest.fixture
+def traded(project, monkeypatch):
+    """A project with a Discord webhook configured and one full trading day run through the CLI."""
+    (project / ".env").write_text(ENV + "DISCORD_WEBHOOK_URL=https://discord.com/api/webhooks/1/secret-hook-token\n", encoding="utf-8")
+    FakeNotifier.instances = []
+    monkeypatch.setattr("papertrade.discord.DiscordNotifier", FakeNotifier)
+    market = fake_market()
+    monkeypatch.setattr("papertrade.data.alpaca_source.AlpacaSource", lambda runtime: market.source)
+    clock = {"now": ny(DAYS[-1], "09:00")}
+    monkeypatch.setattr("papertrade.cli.utcnow", lambda: clock["now"])
+    assert run(project, "decide") == 0
+    clock["now"] = ny(DAYS[-1], "09:35")
+    assert run(project, "settle") == 0
+    clock["now"] = ny(DAYS[-1], "16:15")
+    assert run(project, "mark") == 0
+    return Traded(project, clock, market)
+
+
+def sent_reports() -> list[str]:
+    return [text for n in FakeNotifier.instances for text in n.sent]
+
+
+def test_mark_sends_the_daily_report_to_discord_exactly_once(traded, capsys):
+    reports = sent_reports()
+    assert len(reports) == 1
+    assert reports[0].startswith("**Paper trading report: Fri 27 Feb 2026**") and "buy_hold_spy" in reports[0]
+    assert all(n.url.endswith("secret-hook-token") for n in FakeNotifier.instances)
+
+    traded.clock["now"] = ny(DAYS[-1], "16:45")
+    assert run(traded, "mark") == 0  # idempotent: no second report
+    assert len(sent_reports()) == 1
+    assert "secret-hook-token" not in capsys.readouterr().out
+
+
+def test_an_undelivered_report_is_logged_and_sent_on_the_next_run(project, monkeypatch, capsys):
+    (project / ".env").write_text(ENV + "DISCORD_WEBHOOK_URL=https://discord.com/api/webhooks/1/secret-hook-token\n", encoding="utf-8")
+    FakeNotifier.instances = []
+
+    class Down(FakeNotifier):
+        def __init__(self, url):
+            super().__init__(url)
+            self.deliver = False
+
+    monkeypatch.setattr("papertrade.discord.DiscordNotifier", Down)
+    market = fake_market()
+    monkeypatch.setattr("papertrade.data.alpaca_source.AlpacaSource", lambda runtime: market.source)
+    monkeypatch.setattr("papertrade.cli.utcnow", lambda: ny(DAYS[-1], "16:15"))
+    assert run(project, "mark") == 1
+    assert "error(s) logged" in capsys.readouterr().err
+
+    monkeypatch.setattr("papertrade.discord.DiscordNotifier", FakeNotifier)
+    assert run(project, "mark") == 0  # Discord is back: the report goes out now
+    assert len(FakeNotifier.instances[-1].sent) == 1
+
+
+def test_errors_trigger_an_immediate_discord_alert(traded):
+    traded.market.drop_minutes(DAYS[-1])
+    conn = open_db(traded / "data" / "papertrade.sqlite")
+    from tests.helpers import put_order
+
+    # An order that became eligible late in the day, after the last bar there will ever be.
+    put_order(conn, "momentum", DAYS[-1], "AAA", "buy", 1.0, eligible_at=ny(DAYS[-1], "15:00"))
+    conn.close()
+    traded.clock["now"] = ny(DAYS[-1], "16:50")
+    assert run(traded, "mark") == 1
+    alerts = [a for n in FakeNotifier.instances for a in n.alerts]
+    assert len(alerts) == 1 and "order_expired" in alerts[0] and "AAA" in alerts[0]
+
+
+def test_discord_can_be_switched_off_in_config(project, monkeypatch):
+    (project / ".env").write_text(ENV + "DISCORD_WEBHOOK_URL=https://discord.com/api/webhooks/1/secret-hook-token\n", encoding="utf-8")
+    (project / "config.yaml").write_text(CONFIG + "reporting: {discord_daily_report: false, discord_error_alerts: false}\n", encoding="utf-8")
+    FakeNotifier.instances = []
+    monkeypatch.setattr("papertrade.discord.DiscordNotifier", FakeNotifier)
+    market = fake_market()
+    market.drop_minutes(DAYS[-1])
+    monkeypatch.setattr("papertrade.data.alpaca_source.AlpacaSource", lambda runtime: market.source)
+    clock = {"now": ny(DAYS[-1], "09:00")}
+    monkeypatch.setattr("papertrade.cli.utcnow", lambda: clock["now"])
+    run(project, "decide")
+    clock["now"] = ny(DAYS[-1], "16:15")
+    assert run(project, "mark") == 1  # orders expired: errors, but no Discord traffic
+    assert all(n.sent == [] and n.alerts == [] for n in FakeNotifier.instances)
+
+
+def test_report_command_table_json_and_csv(traded, capsys):
+    capsys.readouterr()
+    assert run(traded, "report") == 0
+    table = capsys.readouterr().out
+    for text in ("buy_hold_spy", "random_s9", "return%", "Sharpe", "pct vs random", "Only 1 trading days"):
+        assert text in table, text
+
+    assert run(traded, "report", "--format", "json", "--start", DAYS[-1].isoformat(), "--end", DAYS[-1].isoformat()) == 0
+    rows = json.loads(capsys.readouterr().out)
+    assert len(rows) == 13 and rows[0]["strategy"] == "buy_hold_spy" and rows[0]["days"] == 1
+
+    assert run(traded, "report", "--format", "csv") == 0
+    lines = capsys.readouterr().out.strip().splitlines()
+    assert lines[0].startswith("strategy,type,first_date") and len(lines) == 14
+
+    assert run(traded, "report", "--start", "2030-01-01") == 0
+    assert "no equity data" in capsys.readouterr().out
+    assert run(traded, "report", "--db", "data/nope.sqlite") == 2
+
+
+def test_report_daily_prints_and_optionally_sends(traded, capsys):
+    capsys.readouterr()
+    before = len(sent_reports())
+    assert run(traded, "report", "--daily", DAYS[-1].isoformat()) == 0
+    assert "**Paper trading report: Fri 27 Feb 2026**" in capsys.readouterr().out
+    assert len(sent_reports()) == before  # printing does not send
+
+    assert run(traded, "report", "--daily", DAYS[-1].isoformat(), "--send") == 0
+    assert len(sent_reports()) == before + 1
+
+
+def test_report_on_a_dry_run_database_is_labelled_not_valid(project, capsys):
+    (project / "config.yaml").write_text("", encoding="utf-8")
+    assert run(project, "--log-level", "ERROR", "dry-run", "--synthetic", "--days", "2", "--baselines-only") == 0
+    capsys.readouterr()
+    assert run(project, "report", "--db", "data/dryrun.sqlite") == 0
+    assert "NOT A VALID EVALUATION" in capsys.readouterr().out
+
+
+def test_scheduler_command_runs_jobs_through_the_same_code_path(traded, capsys, monkeypatch):
+    captured = {}
+
+    def fake_run_forever(schedule, run_job, now):
+        captured["schedule"], captured["run_job"] = schedule, run_job
+
+    monkeypatch.setattr("papertrade.scheduler.run_forever", fake_run_forever)
+    assert run(traded, "scheduler") == 0
+    out = capsys.readouterr().out
+    assert "America/New_York" in out and "decide 09:00, settle 09:35, mark 16:15" in out
+
+    # The job callback is what APScheduler would call: it must be idempotent and must not raise.
+    captured["run_job"]("decide")
+    captured["run_job"]("mark")
+    conn = open_db(traded / "data" / "papertrade.sqlite")
+    assert conn.execute("SELECT COUNT(*) FROM decisions").fetchone()[0] == 13  # nothing was decided twice
+    conn.close()
+
+    # A job that cannot even start (bad config) alerts instead of killing the scheduler.
+    (traded / "config.yaml").write_text(CONFIG + "alpaca:\n  base_url: https://api.alpaca.markets\n", encoding="utf-8")
+    captured["run_job"]("decide")
+    alerts = [a for n in FakeNotifier.instances for a in n.alerts]
+    assert any("decide job could not run" in a and "REFUSING TO START" in a for a in alerts)
+
+
+def test_mirror_is_wired_through_the_guarded_paper_client(project, monkeypatch):
+    (project / "config.yaml").write_text(CONFIG + "mirror: {enabled: true, strategy: equal_weight}\n", encoding="utf-8")
+    submitted = []
+
+    class FakeClient:
+        def submit_order(self, order_data):
+            submitted.append(order_data)
+            return type("Order", (), {"id": "x"})()
+
+    built = []
+
+    def fake_make_trading_client(runtime):
+        built.append(runtime.settings.alpaca.base_url)
+        return FakeClient()
+
+    monkeypatch.setattr("papertrade.data.alpaca_source.make_trading_client", fake_make_trading_client)
+    market = fake_market()
+    monkeypatch.setattr("papertrade.data.alpaca_source.AlpacaSource", lambda runtime: market.source)
+    clock = {"now": ny(DAYS[-1], "09:00")}
+    monkeypatch.setattr("papertrade.cli.utcnow", lambda: clock["now"])
+    assert run(project, "decide") == 0
+    clock["now"] = ny(DAYS[-1], "09:35")
+    assert run(project, "settle") == 0
+    assert built and set(built) == {"https://paper-api.alpaca.markets"}
+    assert len(submitted) == 3 and {o.symbol for o in submitted} == {"AAA", "BBB", "SPY"}
+
+
+def test_scheduler_refuses_to_start_without_alpaca_keys(project, capsys):
+    (project / ".env").write_text("", encoding="utf-8")
+    assert run(project, "scheduler") == 2
+    assert "missing secret ALPACA_API_KEY" in capsys.readouterr().err
+
+
+def test_check_points_out_missing_keys_and_webhook(project, capsys):
+    (project / ".env").write_text("", encoding="utf-8")
+    assert run(project, "check") == 0
+    out = capsys.readouterr().out
+    assert "Alpaca keys are missing" in out and "DISCORD_WEBHOOK_URL is not set" in out

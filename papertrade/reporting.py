@@ -229,7 +229,7 @@ def compute_metrics(
 
     benchmark = next((m for m in metrics.values() if m.type == "buy_hold"), None)
     randoms = [name for name, m in metrics.items() if m.type == "random"]
-    for name, m in metrics.items():
+    for m in metrics.values():
         if benchmark is not None and m is not benchmark:
             bench = groups[benchmark.strategy]
             window = bench[(bench["trading_date"] >= m.first_date) & (bench["trading_date"] <= m.last_date)]

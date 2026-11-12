@@ -351,7 +351,11 @@ def _fill_queued(ctx: Context, day: date, session: Session, now: datetime, job: 
         counts["still_queued"] += result.still_queued
         counts["expired"] += result.expired
         for note in result.notes:
-            log.warning("%s %s: %s", name, day, note)
+            if " expired: " in note:
+                # An order dropped at fill time (no cash, nothing to sell) changes the outcome: report it.
+                record_error(ctx, job, "order_expired", note, strategy=name, trading_date=day, now=now)
+            else:
+                log.warning("%s %s: %s", name, day, note)
     return counts
 
 

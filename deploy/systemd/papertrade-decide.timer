@@ -1,0 +1,13 @@
+# Fires on New York time whatever the machine's own timezone is (needs systemd 235+).
+# Keep the time in step with schedule.decide_time in config.yaml.
+
+[Unit]
+Description=Paper-trading harness: decide at 09:00 New York time
+
+[Timer]
+OnCalendar=Mon..Fri 09:00 America/New_York
+Persistent=true
+Unit=papertrade-job@decide.service
+
+[Install]
+WantedBy=timers.target

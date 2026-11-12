@@ -1,0 +1,24 @@
+# Option A (recommended): one long-running service. The built-in scheduler fires the jobs
+# on America/New_York time and catches up on today's jobs when it (re)starts.
+#
+#   sudo cp deploy/systemd/papertrade.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now papertrade
+#   journalctl -u papertrade -f
+#
+# Adjust User, WorkingDirectory and the path to the virtualenv.
+
+[Unit]
+Description=Paper-trading harness scheduler (decide/settle/mark on New York time)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=papertrade
+WorkingDirectory=/opt/papertrade
+ExecStart=/opt/papertrade/.venv/bin/python -m papertrade scheduler
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,21 @@
+# Option B: systemd timers instead of the built-in scheduler. This template runs one job
+# (decide, settle or mark) and exits. Use it with the three .timer files next to it:
+#
+#   sudo cp deploy/systemd/papertrade-job@.service deploy/systemd/papertrade-*.timer /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now papertrade-decide.timer papertrade-settle.timer papertrade-mark.timer
+#   systemctl list-timers 'papertrade-*'
+#
+# Do not run Option A and Option B at the same time. (It would be harmless, because the
+# jobs are idempotent, but there is no reason to.)
+
+[Unit]
+Description=Paper-trading harness job: %i
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=papertrade
+WorkingDirectory=/opt/papertrade
+ExecStart=/opt/papertrade/.venv/bin/python -m papertrade %i

@@ -61,6 +61,13 @@ def cmd_check(args: argparse.Namespace) -> int:
         if llm:
             print(f"    {st.name}: {llm['provider']} / {llm['model']} / prompt {llm['prompt']} ({llm['prompt_hash'][:12]})")
     print(f"  secrets present : {', '.join(runtime.secrets.names()) or '(none)'}  (values hidden)")
+    have = set(runtime.secrets.names())
+    if not {"ALPACA_API_KEY", "ALPACA_SECRET_KEY"} <= have:
+        print("  note            : Alpaca keys are missing from .env; only `dry-run --synthetic`, `report`, `status` and `replay` will work")
+    if "DISCORD_WEBHOOK_URL" not in have:
+        print("  note            : DISCORD_WEBHOOK_URL is not set; no daily report or error alerts will be sent")
+    if s.mirror.enabled:
+        print(f"  mirror          : fills of {s.mirror.strategy} are copied to the Alpaca PAPER account")
     return 0
 
 
@@ -181,8 +188,12 @@ def cmd_scheduler(args: argparse.Namespace) -> int:
     """Run decide, settle and mark on New York time until interrupted."""
     from .scheduler import job_times, run_forever
 
+    from .config import Secrets
+
     runtime = _load(args)  # fail fast on a bad configuration
     _strategies(runtime)  # ...or on a prompt that does not match its lock
+    for name in (Secrets.ALPACA_API_KEY, Secrets.ALPACA_SECRET_KEY):
+        runtime.secrets.require(name)  # ...or on missing Alpaca keys
     notifier = _notifier(runtime)
 
     def run_job(name: str) -> None:
