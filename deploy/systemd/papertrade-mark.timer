@@ -1,0 +1,13 @@
+# Fires on New York time whatever the machine's own timezone is (needs systemd 235+).
+# Keep the time in step with schedule.mark_time in config.yaml.
+
+[Unit]
+Description=Paper-trading harness: mark at 16:15 New York time
+
+[Timer]
+OnCalendar=Mon..Fri 16:15 America/New_York
+Persistent=true
+Unit=papertrade-job@mark.service
+
+[Install]
+WantedBy=timers.target

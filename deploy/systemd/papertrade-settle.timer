@@ -1,0 +1,13 @@
+# Fires on New York time whatever the machine's own timezone is (needs systemd 235+).
+# Keep the time in step with schedule.settle_time in config.yaml.
+
+[Unit]
+Description=Paper-trading harness: settle at 09:35 New York time
+
+[Timer]
+OnCalendar=Mon..Fri 09:35 America/New_York
+Persistent=true
+Unit=papertrade-job@settle.service
+
+[Install]
+WantedBy=timers.target
