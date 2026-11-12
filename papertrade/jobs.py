@@ -19,6 +19,7 @@ import traceback
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date, datetime
+from typing import Any
 
 from . import ledger
 from .config import Settings
@@ -37,6 +38,7 @@ from .features import (
 )
 from .ledger import dump_json
 from .redact import redact
+from .reporting import daily_report
 from .risk import RiskDecision, RiskState, apply_risk
 from .strategies import Proposal, ProposalError, Strategy, validate_proposal
 from .timeutil import floor_seconds, iso, ny_date, parse_iso
@@ -50,13 +52,21 @@ def _no_alert(message: str) -> None:
 
 @dataclass
 class Context:
-    """Everything a job needs. ``alert`` is called for every recorded error."""
+    """Everything a job needs.
+
+    ``alert`` is called for every recorded error. ``send_report`` delivers the daily report
+    after the mark job (it returns True once delivered). ``mirror`` copies one strategy's
+    fills to the Alpaca paper account. All three are optional and are left unset in the
+    dry run, which must not notify anyone or place paper orders.
+    """
 
     settings: Settings
     conn: sqlite3.Connection
     source: MarketDataSource
     strategies: list[Strategy]
     alert: Callable[[str], None] = _no_alert
+    send_report: Callable[[str], bool] | None = None
+    mirror: Any = None
 
 
 @dataclass
@@ -355,7 +365,39 @@ def run_settle(ctx: Context, now: datetime, trading_date: date | None = None) ->
     if now < session.open:
         return _finish(ctx, JobResult("settle", day, "skipped", "market not open yet"), now, now)
     counts = _fill_queued(ctx, day, session, now, "settle")
+    _mirror_fills(ctx, day, now, "settle")
     return _finish(ctx, JobResult("settle", day, "done", counts=counts), now, now)
+
+
+def _mirror_fills(ctx: Context, day: date, now: datetime, job: str) -> None:
+    """Copy the mirrored strategy's new fills to the paper account. Never affects the ledger."""
+    if ctx.mirror is None:
+        return
+    try:
+        problems = ctx.mirror.sync(ctx.conn, day, now)
+    except Exception as exc:
+        record_error(ctx, job, "mirror_failed", str(exc), trading_date=day, exc=exc, now=now)
+        return
+    for problem in problems:
+        record_error(ctx, job, "mirror_order_failed", problem, strategy=ctx.mirror.strategy, trading_date=day, now=now)
+
+
+def _send_daily_report(ctx: Context, day: date, now: datetime) -> None:
+    """Send the daily report once per trading date (re-running mark does not send it again)."""
+    if ctx.send_report is None:
+        return
+    key = f"daily_report_sent:{day.isoformat()}"
+    if ctx.conn.execute("SELECT 1 FROM meta WHERE key = ?", (key,)).fetchone():
+        return
+    try:
+        delivered = ctx.send_report(daily_report(ctx.conn, day))
+    except Exception as exc:
+        record_error(ctx, "mark", "report_failed", str(exc), trading_date=day, exc=exc, now=now)
+        return
+    if delivered:
+        ctx.conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", (key, iso(now)))
+    else:
+        record_error(ctx, "mark", "report_not_delivered", "the daily report could not be delivered", trading_date=day, now=now)
 
 
 # --------------------------------------------------------------------------- mark
@@ -377,6 +419,7 @@ def run_mark(ctx: Context, now: datetime, trading_date: date | None = None) -> J
 
     _refresh(ctx, "mark", day, now)
     counts = _fill_queued(ctx, day, session, now, "mark")
+    _mirror_fills(ctx, day, now, "mark")
     for order in ledger.expire_queued_orders(ctx.conn, day, now):
         counts["expired"] += 1
         record_error(
@@ -409,4 +452,5 @@ def run_mark(ctx: Context, now: datetime, trading_date: date | None = None) -> J
                 "possible unhandled split or bad data: " + "; ".join(result.suspicious_moves),
                 strategy=name, trading_date=day, now=now,
             )  # fmt: skip
+    _send_daily_report(ctx, day, now)
     return _finish(ctx, JobResult("mark", day, "done", counts=counts), now, now)

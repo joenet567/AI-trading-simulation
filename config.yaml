@@ -117,3 +117,14 @@ providers:
     structured_output: json_schema  # json_schema | json_object | none, depending on what the server supports
     pricing:                        # USD per million tokens, for the cost estimate. Example figures:
       gpt-4o-mini: {input_per_mtok: 0.15, output_per_mtok: 0.60}   # replace with your provider's current prices
+
+reporting:
+  risk_free_rate: 0.0               # annual, for the Sharpe ratio
+  discord_daily_report: true        # needs DISCORD_WEBHOOK_URL in .env
+  discord_error_alerts: true
+
+# Optional: copy ONE strategy's fills to the Alpaca paper account, for comparison only.
+# Results are always judged on the shadow ledger.
+mirror:
+  enabled: false
+  strategy: null                    # a strategy instance name, e.g. llm_trader_local

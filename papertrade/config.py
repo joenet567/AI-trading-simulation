@@ -310,6 +310,20 @@ def default_strategies() -> list[StrategyConfig]:
     ]
 
 
+class ReportingConfig(_Model):
+    risk_free_rate: float = Field(0.0, ge=0, le=0.2)  # annual, used for the Sharpe ratio
+    discord_daily_report: bool = True  # sent by the mark job when DISCORD_WEBHOOK_URL is set
+    discord_error_alerts: bool = True
+
+
+class MirrorConfig(_Model):
+    """Optionally copy ONE strategy's fills to the Alpaca paper account, for comparison only.
+    Results are always judged on the shadow ledger."""
+
+    enabled: bool = False
+    strategy: str | None = None  # a strategy instance name, e.g. llm_trader_local or random_s0
+
+
 class Settings(_Model):
     experiment: ExperimentConfig = ExperimentConfig()
     universe: list[str] = Field(default_factory=lambda: list(DEFAULT_UNIVERSE))
@@ -322,6 +336,8 @@ class Settings(_Model):
     costs: CostConfig = CostConfig()
     providers: dict[str, ProviderConfig] = Field(default_factory=dict)
     strategies: list[StrategyConfig] = Field(default_factory=default_strategies)
+    reporting: ReportingConfig = ReportingConfig()
+    mirror: MirrorConfig = MirrorConfig()
 
     @field_validator("universe")
     @classmethod
@@ -371,6 +387,13 @@ class Settings(_Model):
         for name in self.providers:
             if not _NAME_RE.match(name):
                 raise ValueError(f"invalid provider name {name!r}")
+        if self.mirror.enabled:
+            enabled = [n for s in self.strategies if s.enabled for n in s.instance_names()]
+            if self.mirror.strategy not in enabled:
+                raise ValueError(
+                    f"mirror.strategy must name one enabled strategy instance, got {self.mirror.strategy!r}; "
+                    f"choose from: {', '.join(enabled)}"
+                )
         return self
 
     @property

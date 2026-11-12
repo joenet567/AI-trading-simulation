@@ -1,7 +1,7 @@
 """Command-line entry point: ``python -m papertrade <command>``.
 
 Every command loads the configuration first, so every command refuses to start with a
-non-paper Alpaca URL. The ``report`` command and the scheduler arrive in later milestones.
+non-paper Alpaca URL.
 """
 
 from __future__ import annotations
@@ -120,25 +120,131 @@ def cmd_snapshot(args: argparse.Namespace) -> int:
 # --------------------------------------------------------------------------- daily jobs
 
 
-def _run_job(args: argparse.Namespace, job_name: str) -> int:
+def _notifier(runtime: Runtime):
+    """The Discord notifier, or None when no webhook URL is configured in .env."""
+    from .config import Secrets
+    from .discord import DiscordNotifier
+
+    url = runtime.secrets.get(Secrets.DISCORD_WEBHOOK_URL)
+    return DiscordNotifier(url) if url else None
+
+
+def _mirror(runtime: Runtime):
+    """The paper-account mirror for the one configured strategy, or None when it is off."""
+    if not runtime.settings.mirror.enabled:
+        return None
+    from .data.alpaca_source import make_trading_client
+    from .mirror import Mirror
+
+    return Mirror(runtime.settings.mirror.strategy or "", make_trading_client(runtime))
+
+
+def execute_job(runtime: Runtime, job_name: str, now: datetime, trading_date: date | None = None) -> tuple[str, int]:
+    """Run one daily job with a fresh database connection. Returns (summary, errors logged).
+
+    Strategies are rebuilt on every run, so a prompt that changed under its version name
+    stops the job here, before anything is decided.
+    """
     from . import jobs
     from .data.alpaca_source import AlpacaSource
 
-    runtime = _load(args)
+    settings = runtime.settings
     strategies = _strategies(runtime)
+    notifier = _notifier(runtime)
     conn = open_db(runtime.db_path)
     try:
-        ctx = jobs.Context(runtime.settings, conn, AlpacaSource(runtime), strategies)
+        ctx = jobs.Context(settings, conn, AlpacaSource(runtime), strategies, mirror=_mirror(runtime))
+        if notifier is not None and settings.reporting.discord_error_alerts:
+            ctx.alert = notifier.alert
+        if notifier is not None and settings.reporting.discord_daily_report:
+            ctx.send_report = notifier.send
         errors_before = conn.execute("SELECT COALESCE(MAX(id), 0) FROM errors").fetchone()[0]
         job: Callable[..., jobs.JobResult] = {"decide": jobs.run_decide, "settle": jobs.run_settle, "mark": jobs.run_mark}[job_name]
-        result = job(ctx, utcnow(), _trading_date(args))
+        result = job(ctx, now, trading_date)
         new_errors = conn.execute("SELECT COUNT(*) FROM errors WHERE id > ?", (errors_before,)).fetchone()[0]
     finally:
         conn.close()
-    print(result)
+    return str(result), new_errors
+
+
+def _run_job(args: argparse.Namespace, job_name: str) -> int:
+    runtime = _load(args)
+    summary, new_errors = execute_job(runtime, job_name, utcnow(), _trading_date(args))
+    print(summary)
     if new_errors:
         print(f"{new_errors} error(s) logged; see the errors table", file=sys.stderr)
         return 1
+    return 0
+
+
+def cmd_scheduler(args: argparse.Namespace) -> int:
+    """Run decide, settle and mark on New York time until interrupted."""
+    from .scheduler import job_times, run_forever
+
+    runtime = _load(args)  # fail fast on a bad configuration
+    _strategies(runtime)  # ...or on a prompt that does not match its lock
+    notifier = _notifier(runtime)
+
+    def run_job(name: str) -> None:
+        try:
+            fresh = load_runtime(args.config, args.env_file)  # pick up config edits; re-check the paper-only guard
+            summary, new_errors = execute_job(fresh, name, utcnow())
+            log.info("%s%s", summary, f" ({new_errors} error(s) logged)" if new_errors else "")
+        except Exception as exc:  # a failing job must not stop the scheduler
+            message = redact(f"{name} job could not run: {type(exc).__name__}: {exc}")
+            log.error("%s\n%s", message, redact(traceback.format_exc()))
+            if notifier is not None:
+                notifier.alert(message)
+
+    times = job_times(runtime.settings.schedule)
+    print("Scheduler running on America/New_York time: " + ", ".join(f"{name} {hhmm}" for name, hhmm in times.items()))
+    print("Weekdays only; holidays are skipped by each job. Stop with Ctrl-C.")
+    run_forever(runtime.settings.schedule, run_job, utcnow())
+    return 0
+
+
+def cmd_report(args: argparse.Namespace) -> int:
+    """Metrics table for a date range, or the daily report for one date."""
+    from . import reporting
+
+    runtime = _load(args)
+    db_path = runtime.resolve(args.db) if args.db else runtime.db_path
+    if not db_path.is_file():
+        print(f"error: database not found: {db_path}", file=sys.stderr)
+        return 2
+    conn = open_db(db_path)
+    try:
+        if args.daily:
+            text = reporting.daily_report(conn, date.fromisoformat(args.daily))
+            print(text)
+            if args.send:
+                notifier = _notifier(runtime)
+                if notifier is None:
+                    print("error: DISCORD_WEBHOOK_URL is not set in .env", file=sys.stderr)
+                    return 2
+                if not notifier.send(text):
+                    print("error: the report could not be delivered to Discord", file=sys.stderr)
+                    return 1
+                print("sent to Discord", file=sys.stderr)
+            return 0
+
+        start = date.fromisoformat(args.start) if args.start else None
+        end = date.fromisoformat(args.end) if args.end else None
+        metrics = reporting.compute_metrics(conn, start, end, runtime.settings.reporting.risk_free_rate)
+        if args.format == "json":
+            print(json.dumps(reporting.metrics_as_dicts(metrics), indent=2))
+        elif args.format == "csv":
+            import csv
+
+            rows = reporting.metrics_as_dicts(metrics)
+            if rows:
+                writer = csv.DictWriter(sys.stdout, fieldnames=list(rows[0]))
+                writer.writeheader()
+                writer.writerows(rows)
+        else:
+            print(reporting.format_metrics(metrics, dry_run=reporting.is_dry_run(conn)))
+    finally:
+        conn.close()
     return 0
 
 
@@ -303,6 +409,17 @@ def build_parser() -> argparse.ArgumentParser:
     reset = sub.add_parser("reset-killswitch", help="un-halt a strategy stopped by the kill switch")
     reset.add_argument("strategy")
     reset.set_defaults(func=cmd_reset_killswitch)
+
+    sub.add_parser("scheduler", help="run decide/settle/mark unattended on New York time").set_defaults(func=cmd_scheduler)
+
+    report = sub.add_parser("report", help="metrics table for a date range, or the daily report for one date")
+    report.add_argument("--start", default=None, help="first trading date YYYY-MM-DD (default: the beginning)")
+    report.add_argument("--end", default=None, help="last trading date YYYY-MM-DD (default: the latest)")
+    report.add_argument("--format", choices=["table", "csv", "json"], default="table")
+    report.add_argument("--db", default=None, help="another database file, e.g. data/dryrun.sqlite")
+    report.add_argument("--daily", default=None, metavar="DATE", help="print the daily report for one date instead")
+    report.add_argument("--send", action="store_true", help="with --daily: also post it to Discord")
+    report.set_defaults(func=cmd_report)
 
     dry = sub.add_parser("dry-run", help="replay the last N sessions to test the plumbing (NOT a valid evaluation)")
     dry.add_argument("--days", type=int, default=5)

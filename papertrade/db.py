@@ -7,7 +7,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -268,6 +268,21 @@ CREATE TABLE IF NOT EXISTS equity_curve (
     PRIMARY KEY (strategy, trading_date)
 );
 
+-- Orders copied to the Alpaca PAPER account for the one mirrored strategy (optional).
+CREATE TABLE IF NOT EXISTS mirror_orders (
+    fill_id         INTEGER PRIMARY KEY REFERENCES fills (id),
+    strategy        TEXT NOT NULL,
+    trading_date    TEXT NOT NULL,
+    symbol          TEXT NOT NULL,
+    side            TEXT NOT NULL,
+    qty             REAL NOT NULL,
+    client_order_id TEXT NOT NULL,
+    alpaca_order_id TEXT,
+    status          TEXT NOT NULL,         -- 'submitted' | 'failed'
+    error           TEXT,
+    submitted_at    TEXT NOT NULL
+);
+
 -- ------------------------------------------------------------------ operations
 
 CREATE TABLE IF NOT EXISTS job_runs (
@@ -296,7 +311,7 @@ CREATE TABLE IF NOT EXISTS errors (
 TABLES = (
     "meta", "calendar", "bars", "news", "news_symbols", "corporate_actions", "snapshots",
     "decisions", "llm_calls", "risk_interventions", "accounts", "account_events", "orders", "fills", "positions",
-    "position_marks", "ca_applied", "equity_curve", "job_runs", "errors",
+    "position_marks", "ca_applied", "equity_curve", "mirror_orders", "job_runs", "errors",
 )  # fmt: skip
 
 
