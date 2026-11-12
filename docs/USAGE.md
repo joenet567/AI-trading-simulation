@@ -49,6 +49,22 @@ Disk use is small: a few MB per week of experiment, mostly model prompts and rep
 
 ## 2. Install
 
+**The quick way.** One command does sections 2, 3 and 6, and the first two dry runs of
+section 7. It creates the virtual environment, installs everything, asks for your Alpaca paper
+keys (and an optional Discord webhook) with hidden input, writes them to `.env` readable only
+by you, then runs the tests, `check`, `ingest` and two dry runs. It is safe to run again.
+
+```bash
+git clone https://github.com/joenet567/AI-trading-simulation.git
+cd AI-trading-simulation
+python3 scripts/setup.py          # on Windows: py scripts\setup.py
+```
+
+It never takes keys as arguments, so they do not end up in your shell history. If it stops,
+it says why; fix that and run it again.
+
+**The manual way:**
+
 ```bash
 git clone https://github.com/joenet567/AI-trading-simulation.git
 cd AI-trading-simulation
@@ -281,6 +297,24 @@ journalctl -u papertrade -f            # follow the log
 The service file expects the code in `/opt/papertrade` with its virtual environment in
 `/opt/papertrade/.venv`; recreate the venv there, as virtual environments do not survive being
 copied.
+
+**On a Mac or Windows PC.** These run the scheduler fine, but they must not sleep during US
+market hours:
+
+- **Mac:** keep it plugged in and run the scheduler under `caffeinate`, which stops the Mac from
+  sleeping while the command runs (closing the lid still sleeps unless an external display is
+  attached):
+
+  ```bash
+  caffeinate -is python -m papertrade scheduler
+  ```
+
+- **Windows:** in Settings, under power, set sleep to *Never* while plugged in, and leave
+  `python -m papertrade scheduler` running in a terminal window.
+
+When the scheduler starts it runs any of today's jobs that were missed, but a `decide` missed
+while the computer slept cannot be recovered for that day. An always-on machine is more
+reliable for a 12-week run.
 
 **Alternative: systemd timers.** `deploy/systemd/` also has a one-shot job unit and three
 timers (`OnCalendar=Mon..Fri 09:00 America/New_York` and so on). Use either the service or the
