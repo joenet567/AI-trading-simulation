@@ -125,7 +125,7 @@ ENDPOINTS = [
     "/api/overview", "/api/metrics", "/api/equity", "/api/strategy?name=llm_trader", "/api/strategy?name=random_s0",
     "/api/decisions", "/api/decisions?strategy=random&problems=1", "/api/decision?id=1", "/api/replay?id=1",
     "/api/llm", "/api/risk", "/api/errors", "/api/jobs", "/api/data",
-    "/api/metrics?start=2026-11-10", "/api/equity?start=2026-11-10&end=2026-11-11",
+    "/api/metrics?start=2026-11-10", "/api/equity?start=2026-11-10&end=2026-11-11", "/api/stock?symbol=SPY",
 ]  # fmt: skip
 
 
@@ -334,6 +334,22 @@ def test_strategy_list_has_fixed_colour_slots(exp):
     slots = {s["name"]: s["slot"] for s in overview["strategies"]}
     assert slots == {"buy_hold_spy": 1, "equal_weight": 2, "momentum": 3, "llm_trader": 4, "random_s0": None, "random_s1": None}
     assert [s["name"] for s in overview["strategies"]][:4] == ["buy_hold_spy", "equal_weight", "momentum", "llm_trader"]
+
+
+def test_stock_prices_and_trades(exp):
+    status, d = exp.get("/api/stock?symbol=SPY")
+    assert status == 200 and d["symbol"] == "SPY"
+    assert len(d["dates"]) == len(d["close"]) >= 60 and d["dates"] == sorted(d["dates"])
+    conn = sqlite3.connect(exp.db_path)
+    n = conn.execute("SELECT COUNT(*) FROM fills WHERE symbol = 'SPY'").fetchone()[0]
+    assert n > 0 and len(d["trades"]) == n
+    assert [t["trading_date"] for t in d["trades"]] == sorted((t["trading_date"] for t in d["trades"]), reverse=True)
+    assert {"strategy", "strategy_type", "side", "qty", "fill_price", "notional", "total_cost"} <= d["trades"][0].keys()
+    # a one-session range still gets 60 sessions of price, and only that session's trades
+    _, last = exp.get(f"/api/stock?symbol=SPY&start={PLAYED[-1].isoformat()}")
+    assert len(last["dates"]) >= 60 and {t["trading_date"] for t in last["trades"]} <= {PLAYED[-1].isoformat()}
+    assert exp.get("/api/stock?symbol=ZZZ")[0] == 404
+    assert exp.get("/api/stock")[0] == 400
 
 
 def test_strategy_detail(exp):

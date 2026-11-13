@@ -725,6 +725,40 @@ def equity(conn: sqlite3.Connection, start: date | None, end: date | None) -> di
     return {"dates": dates, "series": named, "random": {**band, "n": band_n, "agents": len(randoms)}}
 
 
+def stock(
+    conn: sqlite3.Connection, settings: Settings, symbol: str, start: date | None, end: date | None, min_sessions: int = 60
+) -> dict[str, Any]:
+    """One stock's unadjusted daily closes and every fill in it, newest first.
+
+    The price line always covers at least ``min_sessions`` sessions ending at the end of the
+    range (or the latest bar), so the trend shows even when the range is a few sessions.
+    """
+    if symbol not in settings.universe:
+        raise NotFound(f"{symbol!r} is not in the universe")
+    bars = "FROM bars WHERE symbol = ? AND timeframe = ? AND adjustment = 'raw'"
+    recent = [r["session_date"] for r in conn.execute(
+        f"SELECT session_date {bars} AND session_date <= ? ORDER BY session_date DESC LIMIT ?",
+        (symbol, DAILY, (end or date.max).isoformat(), min_sessions),
+    )]  # fmt: skip
+    first = min([*recent[-1:], *([start.isoformat()] if start else [])], default="0000")
+    prices = _rows(
+        conn,
+        f"SELECT session_date, close {bars} AND session_date >= ? AND session_date <= ? ORDER BY session_date",
+        (symbol, DAILY, first, (end or date.max).isoformat()),
+    )
+    where, params = _range_sql("trading_date", start, end)
+    types = strategy_types(conn)
+    trades = _rows(
+        conn,
+        "SELECT trading_date, strategy, side, qty, fill_price, notional, total_cost FROM fills "
+        f"WHERE symbol = ? AND {where} ORDER BY trading_date DESC, strategy",
+        (symbol, *params),
+    )
+    for trade in trades:
+        trade["strategy_type"] = types.get(trade["strategy"], "unknown")
+    return {"symbol": symbol, "dates": [p["session_date"] for p in prices], "close": [p["close"] for p in prices], "trades": trades}
+
+
 # --------------------------------------------------------------------------- strategies and decisions
 
 

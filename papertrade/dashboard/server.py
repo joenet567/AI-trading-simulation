@@ -126,6 +126,7 @@ class DashboardApp:
             "metrics": lambda conn, p, now: q.metrics(conn, self.runtime.settings, _date_param(p, "start"), _date_param(p, "end")),
             "equity": lambda conn, p, now: q.equity(conn, _date_param(p, "start"), _date_param(p, "end")),
             "strategy": self._strategy,
+            "stock": self._stock,
             "decisions": self._decisions,
             "decision": lambda conn, p, now: q.decision_detail(conn, self._id(p)),
             "replay": lambda conn, p, now: q.replay(conn, self._id(p), self.runtime.prompts_dir),
@@ -150,6 +151,12 @@ class DashboardApp:
         if not name:
             raise ApiError(400, "name is required")
         return q.strategy_detail(conn, self.runtime.settings, name, _date_param(params, "start"), _date_param(params, "end"))
+
+    def _stock(self, conn: sqlite3.Connection, params: dict[str, str], now: datetime) -> Any:
+        symbol = params.get("symbol")
+        if not symbol:
+            raise ApiError(400, "symbol is required")
+        return q.stock(conn, self.runtime.settings, symbol, _date_param(params, "start"), _date_param(params, "end"))
 
     def _decisions(self, conn: sqlite3.Connection, params: dict[str, str], now: datetime) -> Any:
         return q.decisions(

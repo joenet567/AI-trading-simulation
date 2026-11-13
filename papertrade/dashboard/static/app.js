@@ -3,7 +3,7 @@
 
 import { h, icon, plural, withCode } from './dom.js';
 import * as f from './format.js';
-import { hideTip, holdingsChart, lineChart } from './charts.js';
+import { hideTip, holdingsChart, lineChart, tipRow } from './charts.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -29,6 +29,8 @@ const state = {
   range: store.get('range', '20'),
   strategy: store.get('strategy', null),
   hidden: new Set(store.get('hidden', [])),
+  stock: store.get('stock', null),
+  stockHidden: new Set(['random']),
   decisionFilter: store.get('decisionFilter', ''),
   problemsOnly: store.get('problemsOnly', false),
   errorKind: '',
@@ -52,6 +54,7 @@ const TYPE_LABEL = {
   llm_trader: 'LLM, returns weights',
   llm_analyst: 'LLM, returns scores',
 };
+const STOCK_ROWS = 200;
 const isLLM = (type) => type === 'llm_trader' || type === 'llm_analyst';
 
 const RULES = {
@@ -160,11 +163,12 @@ async function refresh() {
     renderHeader(overview);
     renderRun(overview);
     fillStrategySelects(overview);
+    fillStockSelect(overview);
     updateRangeControls();
 
     const range = rangeParams();
     const strategy = selectedStrategy(overview);
-    const [metrics, equity, data, decisions, llm, risk, errors, jobs, detail] = await Promise.all([
+    const [metrics, equity, data, decisions, llm, risk, errors, jobs, detail, stock] = await Promise.all([
       settle(api('metrics', range)),
       settle(api('equity', range)),
       settle(api('data')),
@@ -174,6 +178,7 @@ async function refresh() {
       settle(api('errors', { ...range, kind: state.errorKind })),
       settle(api('jobs', range)),
       strategy ? settle(api('strategy', { name: strategy, ...range })) : Promise.resolve(null),
+      state.stock ? settle(api('stock', { ...range, symbol: state.stock })) : Promise.resolve(null),
     ]);
     guard($('verdict'), metrics.ok && equity.ok ? null : metrics.error || equity.error, () => renderPerformance(metrics.value, equity.value));
     guard($('market-body'), data.ok ? null : data.error, () => renderData(data.value));
@@ -184,6 +189,10 @@ async function refresh() {
     guard($('jobs-body'), jobs.ok ? null : jobs.error, () => renderJobs(jobs.value));
     if (detail) guard($('strategy-body'), detail.ok ? null : detail.error, () => renderStrategy(detail.value));
     else $('strategy-body').replaceChildren(empty('No strategy has an account yet. Accounts are created by the first decide.'));
+    if (stock) {
+      if (!stock.ok) for (const id of ['stock-legend', 'stock-trades']) $(id).replaceChildren();
+      guard($('stock-chart'), stock.ok ? null : stock.error, () => renderStock(stock.value));
+    }
   } finally {
     state.loading = false;
     state.lastRefresh = Date.now();
@@ -211,7 +220,7 @@ function renderUnavailable(error) {
   for (const id of ['steps', 'checks']) $(id).replaceChildren();
   for (const id of ['next', 'checks-summary']) $(id).textContent = '';
   for (const id of ['verdict', 'verdict-note']) $(id).textContent = '';
-  for (const id of ['equity-chart', 'legend', 'leaderboard', 'strategy-body', 'decisions-body', 'llm-body', 'risk-body', 'errors-body', 'jobs-body']) {
+  for (const id of ['equity-chart', 'legend', 'leaderboard', 'strategy-body', 'stock-legend', 'stock-chart', 'stock-trades', 'decisions-body', 'llm-body', 'risk-body', 'errors-body', 'jobs-body']) {
     $(id).replaceChildren();
   }
   $('verdict').textContent = 'Nothing to show until the database is available. This page checks again every minute.';
@@ -496,8 +505,8 @@ function renderVerdict(metrics) {
   note.textContent = notes.join(' ');
 }
 
-function legendButton(key, label, keyEl) {
-  const pressed = !state.hidden.has(key);
+function legendButton(key, label, keyEl, hidden = state.hidden, after = redrawEquity) {
+  const pressed = !hidden.has(key);
   return h(
     'button',
     {
@@ -505,19 +514,23 @@ function legendButton(key, label, keyEl) {
       'aria-pressed': String(pressed),
       title: pressed ? `Hide ${label}` : `Show ${label}`,
       onclick: (e) => {
-        if (state.hidden.has(key)) state.hidden.delete(key);
-        else state.hidden.add(key);
-        store.set('hidden', [...state.hidden]);
-        const now = !state.hidden.has(key);
+        if (hidden.has(key)) hidden.delete(key);
+        else hidden.add(key);
+        const now = !hidden.has(key);
         e.currentTarget.setAttribute('aria-pressed', String(now));
         e.currentTarget.title = now ? `Hide ${label}` : `Show ${label}`;
-        drawEquity();
-        renderEquityTable();
+        after();
       },
     },
     keyEl,
     h('span', { class: 'legend-label', text: label }),
   );
+}
+
+function redrawEquity() {
+  store.set('hidden', [...state.hidden]);
+  drawEquity();
+  renderEquityTable();
 }
 
 function renderLegend(equity) {
@@ -894,6 +907,100 @@ function drawStrategyChart(root = document.querySelector('#strategy-body .grid-2
     label: `${d.name}: distance below its highest equity, by session`,
     emptyText: 'No valuation in this range yet.',
   });
+}
+
+// ---------------------------------------------------------------- stocks
+
+function fillStockSelect(ov) {
+  const symbols = ov.universe;
+  if (!symbols.includes(state.stock)) state.stock = symbols.includes(ov.market_symbol) ? ov.market_symbol : (symbols[0] ?? null);
+  $('stock-select').replaceChildren(...symbols.map((x) => h('option', { value: x, text: x })));
+  if (state.stock) $('stock-select').value = state.stock;
+}
+
+async function loadStock() {
+  try {
+    renderStock(await api('stock', { ...rangeParams(), symbol: state.stock }));
+  } catch (error) {
+    for (const id of ['stock-legend', 'stock-trades']) $(id).replaceChildren();
+    $('stock-chart').replaceChildren(errorBox(error));
+  }
+}
+
+function renderStock(data) {
+  state.last.stock = data;
+  const kinds = new Map(state.overview.strategies.map((x) => [x.name, x]));
+  const traded = new Set(data.trades.map((t) => t.strategy));
+  const randoms = [...traded].filter((n) => kinds.get(n)?.type === 'random').length;
+  const items = state.overview.strategies
+    .filter((x) => x.type !== 'random' && traded.has(x.name))
+    .map((x) => legendButton(x.name, x.name, h('span', { class: `key swatch k${x.slot || 0}` }), state.stockHidden, drawStock));
+  if (randoms) items.push(legendButton('random', `Random agents (${randoms})`, h('span', { class: 'key band' }), state.stockHidden, drawStock));
+  $('stock-legend').replaceChildren(...items);
+  drawStock();
+}
+
+function drawStock() {
+  const d = state.last.stock;
+  if (!d) return;
+  const kinds = new Map(state.overview.strategies.map((x) => [x.name, x]));
+  const isRandom = (t) => kinds.get(t.strategy)?.type === 'random';
+  const shown = d.trades.filter((t) => !state.stockHidden.has(isRandom(t) ? 'random' : t.strategy));
+  const index = new Map(d.dates.map((day, i) => [day, i]));
+  const markers = shown
+    .filter((t) => index.has(t.trading_date))
+    .map((t) => {
+      const slot = isRandom(t) ? null : kinds.get(t.strategy)?.slot || 0;
+      return {
+        i: index.get(t.trading_date),
+        y: t.fill_price,
+        kind: t.side,
+        slot,
+        tip: [
+          h('div', { class: 'tip-title', text: f.dayLabel(t.trading_date) }),
+          tipRow(`${t.side === 'buy' ? 'Bought' : 'Sold'} ${f.num(t.qty, 4)} at ${f.money(t.fill_price, true)}`, t.strategy, slot === null ? 'band' : `k${slot}`, 'swatch'),
+          h('div', { class: 'tip-note', text: `${f.money(t.notional, true)} traded, ${f.money(t.total_cost, true)} in costs` }),
+        ],
+      };
+    });
+  lineChart($('stock-chart'), {
+    dates: d.dates,
+    series: [{ key: d.symbol, label: `${d.symbol} close`, slot: 0, values: d.close }],
+    yFormat: (v) => f.money(v, true),
+    zeroBaseline: false,
+    markers,
+    height: 330,
+    label: `${d.symbol} daily close with the buy and sell fills of each strategy`,
+    emptyText: `No prices for ${d.symbol} yet.`,
+  });
+
+  const root = $('stock-trades');
+  if (!d.trades.length) {
+    root.replaceChildren(empty(`No trades in ${d.symbol} in this range.`));
+    return;
+  }
+  if (!shown.length) {
+    root.replaceChildren(empty('No trades from the strategies switched on above.'));
+    return;
+  }
+  const head = h('tr', {}, h('th', { text: 'Session' }), h('th', { text: 'Strategy' }), h('th', { text: 'Side' }), h('th', { class: 'num', text: 'Shares' }), h('th', { class: 'num', text: 'Fill price' }), h('th', { class: 'num', text: 'Amount' }), h('th', { class: 'num', text: 'Costs' }));
+  const rows = shown.slice(0, STOCK_ROWS).map((t) =>
+    h(
+      'tr',
+      {},
+      h('td', { text: f.dayLabel(t.trading_date) }),
+      h('td', {}, h('span', { class: 'name-cell' }, isRandom(t) ? null : h('span', { class: `key line k${kinds.get(t.strategy)?.slot || 0}` }), t.strategy)),
+      h('td', { text: t.side }),
+      h('td', { class: 'num', text: f.num(t.qty, 4) }),
+      h('td', { class: 'num', text: f.money(t.fill_price, true) }),
+      h('td', { class: 'num', text: f.money(t.notional, true) }),
+      h('td', { class: 'num', text: f.money(t.total_cost, true) }),
+    ),
+  );
+  root.replaceChildren(
+    h('table', {}, h('thead', {}, head), h('tbody', {}, rows)),
+    ...(shown.length > STOCK_ROWS ? [h('p', { class: 'muted more', text: `Showing ${STOCK_ROWS} of ${shown.length} trades` })] : []),
+  );
 }
 
 // ---------------------------------------------------------------- decisions
@@ -1428,6 +1535,11 @@ function init() {
     store.set('strategy', state.strategy);
     loadStrategy();
   });
+  $('stock-select').addEventListener('change', (e) => {
+    state.stock = e.target.value;
+    store.set('stock', state.stock);
+    loadStock();
+  });
   $('decision-strategy').addEventListener('change', (e) => {
     state.decisionFilter = e.target.value;
     state.decisionLimit = 50;
@@ -1460,6 +1572,7 @@ function init() {
   const redraw = debounce(() => {
     drawEquity();
     drawStrategyChart();
+    drawStock();
   }, 150);
   let lastWidth = window.innerWidth;
   window.addEventListener('resize', () => {

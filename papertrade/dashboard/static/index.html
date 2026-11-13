@@ -54,6 +54,7 @@
       <ul class="bar-links">
         <li><a href="#performance">Performance</a></li>
         <li><a href="#strategy">Strategy</a></li>
+        <li><a href="#stocks">Stocks</a></li>
         <li><a href="#decisions">Decisions</a></li>
         <li><a href="#llm">LLM</a></li>
         <li><a href="#risk">Risk engine</a></li>
@@ -96,6 +97,19 @@
         <label class="field">Strategy <select id="strategy-select"></select></label>
       </div>
       <div id="strategy-body"></div>
+    </section>
+
+    <section id="stocks" aria-labelledby="stocks-heading">
+      <div class="section-head">
+        <h2 id="stocks-heading">Stocks</h2>
+        <label class="field">Stock <select id="stock-select"></select></label>
+      </div>
+      <p class="secondary measure">The daily close (unadjusted, so a marker sits at the real fill price) with every fill: a triangle pointing up is a buy, down is a sell. The price line always covers at least the last 60 sessions; trades follow the range above.</p>
+      <div class="panel">
+        <div id="stock-legend" class="legend" aria-label="Show or hide a strategy's trades"></div>
+        <div id="stock-chart" class="chart"></div>
+        <div id="stock-trades" class="table-wrap"></div>
+      </div>
     </section>
 
     <section id="decisions" aria-labelledby="decisions-heading">

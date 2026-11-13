@@ -337,6 +337,8 @@ section > h2 { margin-bottom: 8px; }
 .end-label { fill: var(--ink-2); font-size: 12px; font-variant-numeric: tabular-nums; }
 .crosshair { stroke: var(--axis); stroke-width: 1; }
 .overlay { fill: transparent; cursor: crosshair; }
+.marker { fill: var(--c); stroke: var(--surface); stroke-width: 1; opacity: 0.85; }
+.marker.band { --c: var(--band); opacity: 0.5; }
 #equity-table-toggle { margin-top: 10px; font-size: 14px; }
 
 /* ---------------------------------------------------------------- tables */
