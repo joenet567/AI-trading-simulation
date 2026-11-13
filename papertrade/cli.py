@@ -186,6 +186,7 @@ def _run_job(args: argparse.Namespace, job_name: str) -> int:
 
 def cmd_scheduler(args: argparse.Namespace) -> int:
     """Run decide, settle and mark on New York time until interrupted."""
+    from .llm.providers import warm_up_local_models
     from .scheduler import acquire_single_instance, job_times, lock_holder, run_forever
 
     from .config import Secrets
@@ -206,6 +207,9 @@ def cmd_scheduler(args: argparse.Namespace) -> int:
     def run_job(name: str) -> None:
         try:
             fresh = load_runtime(args.config, args.env_file)  # pick up config edits; re-check the paper-only guard
+            if name == "warmup":  # not a job_runs job: just load the local models
+                log.info("warm-up: %s", "; ".join(warm_up_local_models(fresh.settings)) or "no local models to warm")
+                return
             summary, new_errors = execute_job(fresh, name, utcnow())
             log.info("%s%s", summary, f" ({new_errors} error(s) logged)" if new_errors else "")
         except Exception as exc:  # a failing job must not stop the scheduler
@@ -214,7 +218,7 @@ def cmd_scheduler(args: argparse.Namespace) -> int:
             if notifier is not None:
                 notifier.alert(message)
 
-    times = job_times(runtime.settings.schedule)
+    times = {**job_times(runtime.settings.schedule), "warmup": runtime.settings.schedule.warmup_time}
     print("Scheduler running on America/New_York time: " + ", ".join(f"{name} {hhmm}" for name, hhmm in times.items()))
     print("Weekdays only; holidays are skipped by each job. Stop with Ctrl-C.")
     run_forever(runtime.settings.schedule, run_job, utcnow())

@@ -29,7 +29,7 @@ log = logging.getLogger(__name__)
 
 JOBS = ("decide", "settle", "mark")
 # How late a job may still start if the process was busy or the machine was asleep.
-GRACE_SECONDS = {"decide": 3 * 3600, "settle": 4 * 3600, "mark": 6 * 3600}
+GRACE_SECONDS = {"decide": 3 * 3600, "settle": 4 * 3600, "mark": 6 * 3600, "warmup": 1800}
 
 
 def acquire_single_instance(path: Path) -> IO[str] | None:
@@ -74,9 +74,12 @@ def job_times(schedule: ScheduleConfig) -> dict[str, str]:
 
 
 def build_scheduler(schedule: ScheduleConfig, run_job: Callable[[str], None]) -> BlockingScheduler:
-    """A scheduler with one weekday cron trigger per job, all in America/New_York."""
+    """A scheduler with one weekday cron trigger per job, all in America/New_York.
+
+    The warm-up is scheduled too, but is not one of `job_times`: it is never caught up after a restart.
+    """
     scheduler = BlockingScheduler(timezone=NY)
-    for name, hhmm in job_times(schedule).items():
+    for name, hhmm in {**job_times(schedule), "warmup": schedule.warmup_time}.items():
         hour, minute = parse_hhmm(hhmm)
         scheduler.add_job(
             run_job,

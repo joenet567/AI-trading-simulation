@@ -10,6 +10,7 @@ Providers never retry and never interpret the output: the strategy does both.
 
 from __future__ import annotations
 
+import logging
 import re
 import time
 from abc import ABC, abstractmethod
@@ -18,8 +19,10 @@ from typing import Any
 
 import httpx
 
-from ..config import ConfigError, ProviderConfig, Secrets
+from ..config import ConfigError, ProviderConfig, Secrets, Settings
 from ..redact import redact
+
+log = logging.getLogger(__name__)
 
 
 class LLMError(RuntimeError):
@@ -190,3 +193,44 @@ def build_provider(
         if not api_key:
             raise ConfigError(f"provider {name}: {config.api_key_env} is not set in .env")
     return OpenAICompatibleProvider(name, config, model, temperature, max_tokens, client, api_key=api_key)
+
+
+def warm_up_local_models(settings: Settings, client: httpx.Client | None = None) -> list[str]:
+    """Load each Ollama model the enabled LLM strategies use, so decide does not pay the cold start.
+
+    Models are warmed in reverse of decide's order: the one decide needs first is loaded last and
+    stays resident (only one fits in a small GPU). Never raises; returns one summary line per model.
+    """
+    wanted: dict[tuple[str, str], ProviderConfig] = {}
+    for strategy in settings.strategies:
+        config = settings.providers.get(strategy.provider or "")
+        if strategy.enabled and strategy.is_llm and config is not None and config.type == "ollama":
+            wanted.setdefault((config.base_url, strategy.model or ""), config)
+    http = client or httpx.Client()
+    summary: list[str] = []
+    try:
+        for (base_url, model), config in reversed(list(wanted.items())):
+            body = {
+                "model": model,
+                "messages": [{"role": "user", "content": "ok"}],
+                "stream": False,
+                "think": False,
+                "keep_alive": "30m",
+                "options": {"num_ctx": config.num_ctx, "num_predict": 1},
+            }
+            started = time.perf_counter()
+            try:
+                response = http.post(base_url + "/api/chat", json=body, timeout=config.timeout_seconds)
+                response.raise_for_status()
+            except Exception as exc:  # warming is best effort
+                message = redact(f"{model}: warm-up failed after {time.perf_counter() - started:.1f}s: {type(exc).__name__}: {exc}")
+                log.warning(message)
+                summary.append(message)
+                continue
+            message = f"{model}: warmed in {time.perf_counter() - started:.1f}s"
+            log.info(message)
+            summary.append(message)
+    finally:
+        if client is None:
+            http.close()
+    return summary

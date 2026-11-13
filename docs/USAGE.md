@@ -260,7 +260,7 @@ Before the real run:
 
 ## 9. Start running unattended
 
-The scheduler fires the jobs on New York time, Monday to Friday:
+The scheduler fires the jobs on New York time, Monday to Friday. A warm-up at 08:45 (00:45 next day in Sydney in US winter, 22:45 in US summer) wakes the GPU and loads the local Ollama models before `decide`; it is not a recorded job.
 
 | Job | New York | Sydney, US winter (Nov to Mar) | Sydney, US summer (Apr to Oct) |
 | --- | --- | --- | --- |

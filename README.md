@@ -13,7 +13,7 @@ fully logged experiment, not a money-maker.
 
 ## How it works
 
-Three jobs run each US trading day, on New York time:
+Three jobs run each US trading day, on New York time (plus a 08:45 warm-up that wakes the GPU and loads the local models before `decide`; 00:45 Sydney in US winter):
 
 | Job | When (New York) | What it does |
 | --- | --- | --- |

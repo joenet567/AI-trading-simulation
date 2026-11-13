@@ -30,6 +30,7 @@ schedule:                           # New York wall-clock times; the scheduler r
   decide_time: "09:00"
   settle_time: "09:35"
   mark_time: "16:15"
+  warmup_time: "08:45"              # wake the GPU and load local models before decide
 
 risk:                               # enforced in code by the risk engine
   max_gross_exposure: 1.0           # long-only, no leverage

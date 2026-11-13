@@ -7,8 +7,14 @@ import json
 import httpx
 import pytest
 
-from papertrade.config import ConfigError, ModelPrice, ProviderConfig, Secrets
-from papertrade.llm.providers import LLMError, OllamaProvider, OpenAICompatibleProvider, build_provider
+from papertrade.config import ConfigError, ModelPrice, ProviderConfig, Secrets, Settings
+from papertrade.llm.providers import (
+    LLMError,
+    OllamaProvider,
+    OpenAICompatibleProvider,
+    build_provider,
+    warm_up_local_models,
+)
 
 SCHEMA = {"title": "trader_output", "type": "object", "properties": {"x": {"type": "number"}}, "required": ["x"]}
 KEY = "sk-test-very-secret-key-123456"
@@ -223,3 +229,66 @@ def test_provider_config_validation():
         ProviderConfig(type="ollama", base_url="localhost:11434")
     with pytest.raises(ValueError):
         ProviderConfig(type="anthropic")
+
+
+# ------------------------------------------------------------------ warm-up
+
+
+def llm(name: str, model: str, provider: str = "local", **extra) -> dict:
+    return {"name": name, "type": "llm_trader", "provider": provider, "model": model, "prompt": "trader_v1", **extra}
+
+
+WARM_SETTINGS = Settings.model_validate({
+    "strategies": [
+        {"name": "buy_hold", "type": "buy_hold"},
+        llm("a", "small:4b"),
+        llm("b", "small:4b"),  # same model again: warmed once
+        llm("off", "ignored:1b", enabled=False),
+        llm("c", "big:9b"),
+        llm("cloud", "gpt-x", provider="openai"),
+    ],
+    "providers": {
+        "local": {"type": "ollama", "num_ctx": 24576, "timeout_seconds": 77},
+        "openai": {"type": "openai_compatible", "base_url": "https://api.openai.com/v1", "api_key_env": "OPENAI_API_KEY"},
+    },
+})  # fmt: skip
+
+
+def test_warm_up_loads_each_enabled_ollama_model_in_reverse_decide_order():
+    seen, client = capture(OLLAMA_OK)
+    summary = warm_up_local_models(WARM_SETTINGS, client)
+    assert [body(r)["model"] for r in seen] == ["big:9b", "small:4b"]  # decide needs small:4b first, so it loads last
+    assert [r.url for r in seen] == [httpx.URL("http://localhost:11434/api/chat")] * 2
+    for request in seen:
+        sent = body(request)
+        assert sent["stream"] is False and sent["think"] is False and sent["keep_alive"] == "30m"
+        assert sent["options"] == {"num_ctx": 24576, "num_predict": 1}
+        assert request.extensions["timeout"]["read"] == 77
+    assert [line.split(":")[0] for line in summary] == ["big", "small"] and "warmed in" in summary[0]
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [httpx.ConnectError("refused"), httpx.Response(500, text="boom")],
+    ids=["connect_error", "http_500"],
+)
+def test_warm_up_failure_is_logged_and_does_not_stop_the_rest(failure, caplog):
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(body(request)["model"])
+        if len(calls) == 1:
+            if isinstance(failure, Exception):
+                raise failure
+            return failure
+        return OLLAMA_OK
+
+    summary = warm_up_local_models(WARM_SETTINGS, mock(handler))
+    assert calls == ["big:9b", "small:4b"]
+    assert "failed" in summary[0] and "warmed in" in summary[1]
+    assert any(r.levelname == "WARNING" for r in caplog.records)
+
+
+def test_warm_up_with_no_local_models_does_nothing():
+    seen, client = capture(OLLAMA_OK)
+    assert warm_up_local_models(Settings.model_validate({}), client) == [] and seen == []
