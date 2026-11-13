@@ -243,8 +243,9 @@ class ScriptedProvider:
 
     type = "fake"
 
-    def __init__(self, replies, name="fake", model="fake-model", temperature=0.2, max_tokens=500):
+    def __init__(self, replies, name="fake", model="fake-model", temperature=0.2, max_tokens=500, thinking=None):
         self.name, self.model, self.temperature, self.max_tokens = name, model, temperature, max_tokens
+        self.thinking = thinking  # attached to every reply
         self.replies = list(replies)
         self.calls: list[dict] = []
 
@@ -263,4 +264,4 @@ class ScriptedProvider:
         reply = self.replies.pop(0)
         if isinstance(reply, Exception):
             raise reply
-        return LLMResponse(text=reply, tokens_in=1200, tokens_out=80, latency_ms=250.0, cost_usd=0.0005)
+        return LLMResponse(text=reply, tokens_in=1200, tokens_out=80, latency_ms=250.0, cost_usd=0.0005, thinking=self.thinking)

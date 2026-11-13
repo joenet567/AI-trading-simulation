@@ -223,3 +223,14 @@ def test_replay_refuses_if_the_prompt_file_no_longer_matches(conn, tmp_path):
     (prompts / "trader_v1.md").write_text((prompts / "trader_v1.md").read_text() + "\nchanged\n")
     with pytest.raises(PromptError):
         replay_decision(conn, world.decision()["id"], prompts_dir=prompts)
+
+
+def test_an_empty_reply_after_thinking_is_logged_with_the_thinking_and_a_hint(conn):
+    world = World(conn, [GOOD, "", ""])
+    world.trader_provider.thinking = "hmm, let me think"
+    run_decide(world.ctx, ny(T0, "09:00"), T0)
+    run_settle(world.ctx, ny(T0, "09:35"), T0)
+    run_mark(world.ctx, ny(T0, "16:15"), T0)
+    run_decide(world.ctx, ny(T1, "09:00"), T1)
+    first, _ = world.calls(world.decision(day=T1)["id"])
+    assert first["thinking"] == "hmm, let me think" and "80 tokens of thinking but no answer" in first["validation_error"]

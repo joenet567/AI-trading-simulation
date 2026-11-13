@@ -33,6 +33,11 @@ class LLMResponse:
     tokens_out: int | None
     latency_ms: float
     cost_usd: float | None  # None when the price of the model is not configured
+    thinking: str | None = None  # the model's reasoning, when the server returns it separately
+
+
+def _thinking(*values: Any) -> str | None:
+    return next((v for v in values if isinstance(v, str) and v), None)
 
 
 def _int(value: Any) -> int | None:
@@ -122,7 +127,8 @@ class OllamaProvider(LLMProvider):
         if not isinstance(text, str):
             raise LLMError(f"{self.name}: response has no message content")
         tokens_in, tokens_out = _int(data.get("prompt_eval_count")), _int(data.get("eval_count"))
-        return LLMResponse(text, tokens_in, tokens_out, latency_ms, self._cost(tokens_in, tokens_out, unknown=0.0))
+        thinking = _thinking(message.get("thinking"))
+        return LLMResponse(text, tokens_in, tokens_out, latency_ms, self._cost(tokens_in, tokens_out, unknown=0.0), thinking)
 
 
 class OpenAICompatibleProvider(LLMProvider):
@@ -155,14 +161,16 @@ class OpenAICompatibleProvider(LLMProvider):
         headers = {"Authorization": f"Bearer {self._api_key}"} if self._api_key else {}
         data, latency_ms = self._post("/chat/completions", body, headers)
         try:
-            text = data["choices"][0]["message"]["content"]
+            message = data["choices"][0]["message"]
+            text = message["content"]
         except (KeyError, IndexError, TypeError) as exc:
             raise LLMError(f"{self.name}: response has no choices[0].message.content") from exc
         if not isinstance(text, str):
             raise LLMError(f"{self.name}: the model returned no text (possibly a refusal)")
         usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
         tokens_in, tokens_out = _int(usage.get("prompt_tokens")), _int(usage.get("completion_tokens"))
-        return LLMResponse(text, tokens_in, tokens_out, latency_ms, self._cost(tokens_in, tokens_out, unknown=None))
+        thinking = _thinking(message.get("reasoning_content"), message.get("reasoning"))
+        return LLMResponse(text, tokens_in, tokens_out, latency_ms, self._cost(tokens_in, tokens_out, unknown=None), thinking)
 
 
 def build_provider(

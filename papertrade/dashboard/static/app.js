@@ -1153,6 +1153,7 @@ function renderDecision(d) {
         h('summary', {}, h('span', { class: 'status' }, icon(st, word), `Attempt ${c.attempt}: ${word}`), h('span', { class: 'muted', text: ` (${meta})` })),
         c.validation_error ? [h('p', { class: 'secondary', text: 'Why it was rejected' }), h('pre', { text: c.validation_error })] : null,
         c.error ? [h('p', { class: 'secondary', text: 'Error' }), h('pre', { text: c.error })] : null,
+        c.thinking ? h('details', {}, h('summary', { text: `Thinking (${f.int(c.thinking.length)} characters)` }), h('pre', { text: c.thinking })) : null,
         h('p', { class: 'secondary', text: 'Reply' }),
         h('pre', { text: c.response ?? '(no reply)' }),
         h('details', {}, h('summary', { text: 'Message sent to the model' }), h('pre', { text: c.request?.user ?? '' })),

@@ -919,7 +919,7 @@ def decision_detail(conn: sqlite3.Connection, decision_id: int) -> dict[str, Any
     )
     calls = _rows(
         conn,
-        "SELECT attempt, provider, model, request, response, error, valid, validation_error, tokens_in, tokens_out, latency_ms, cost_usd "
+        "SELECT attempt, provider, model, request, response, thinking, error, valid, validation_error, tokens_in, tokens_out, latency_ms, cost_usd "
         "FROM llm_calls WHERE decision_id = ? ORDER BY attempt",
         (decision_id,),
     )

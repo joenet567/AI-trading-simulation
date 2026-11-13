@@ -69,6 +69,16 @@ def test_ollama_request_uses_the_structured_output_format_option():
     assert response.text == '{"x": 1}'
     assert (response.tokens_in, response.tokens_out) == (1500, 42)
     assert response.latency_ms >= 0 and response.cost_usd == 0.0  # local model: no cost
+    assert response.thinking is None
+
+
+def test_reasoning_is_captured_when_the_server_returns_it_separately():
+    reply = {"message": {"content": "", "thinking": "step 1"}}
+    assert ollama(capture(httpx.Response(200, json=reply))[1]).complete("s", "u", SCHEMA).thinking == "step 1"
+    reply = {"choices": [{"message": {"content": "{}", "reasoning_content": "step 2"}}]}
+    assert openai(capture(httpx.Response(200, json=reply))[1]).complete("s", "u", SCHEMA).thinking == "step 2"
+    reply = {"choices": [{"message": {"content": "{}", "reasoning": ""}}]}
+    assert openai(capture(httpx.Response(200, json=reply))[1]).complete("s", "u", SCHEMA).thinking is None
 
 
 def test_ollama_options_can_be_overridden():

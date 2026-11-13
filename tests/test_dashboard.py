@@ -72,6 +72,7 @@ class Experiment:
             [reply({"AAA": 0.2, "BBB": 0.15}, 0.65), "garbage", "more garbage", reply({"CCC": 0.2}, 0.8), reply({"CCC": 0.2}, 0.8)],
             name="local",
             model="fake-model",
+            thinking="weighing AAA against BBB",
         )
         strategies = build_strategies(self.settings, baselines_only=True)
         strategies.append(
@@ -375,6 +376,7 @@ def test_decision_detail(exp):
     assert d["snapshot"]["trading_date"] == PLAYED[1].isoformat()
     assert [c["attempt"] for c in d["llm_calls"]] == [1, 2] and all(not c["valid"] for c in d["llm_calls"])
     assert "not valid JSON" in d["llm_calls"][0]["validation_error"]
+    assert d["llm_calls"][0]["thinking"] == "weighing AAA against BBB"
     assert "json_schema" not in d["llm_calls"][0]["request"] and d["json_schema"]["title"] == "trader_output"
     assert d["proposal"]["is_hold"] is True and all(c["trade"] == 0 for c in d["comparison"])
 
