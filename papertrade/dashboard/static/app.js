@@ -717,11 +717,15 @@ function renderLeaderboard() {
     if (state.randomOpen) for (const r of randoms) bodyRows.push(row(r, 'sub'));
   }
   root.replaceChildren(h('table', {}, h('thead', {}, header), h('tbody', {}, bodyRows)));
+  const pending = notStarted(state.overview);
   $('leaderboard-notes').replaceChildren(
     h('li', { text: 'Return is after half-spread, slippage and fees. vs bench is the return minus the buy-and-hold benchmark over the same sessions, in percentage points. Max DD is the largest fall from a peak.' }),
     h('li', { text: 'Turnover is traded value divided by average equity. Costs are trading costs as a share of starting equity.' }),
     h('li', { text: 'Limit hit is the share of decisions where a risk limit changed the proposal (skipping a trade below the minimum size does not count). Held counts LLM decisions held after an unusable reply or an error.' }),
     h('li', { text: "vs random is the percentile of the strategy's return among the random agents over the same sessions; the 50th is the median agent." }),
+    pending.length
+      ? h('li', { text: `Not started yet: ${pending.map((x) => x.name).join(', ')}. Their first decision is at the next decide; they join the charts and this table after that day's mark.` })
+      : null,
   );
 }
 
@@ -735,15 +739,21 @@ function selectedStrategy(ov) {
   return pick ? pick.name : null;
 }
 
+// Enabled non-random strategies that have not made their first decision yet.
+function notStarted(ov) {
+  return ov.strategies.filter((x) => x.enabled && !x.in_database && x.type !== 'random');
+}
+
 function fillStrategySelects(ov) {
   const existing = ov.strategies.filter((x) => x.in_database);
   const named = existing.filter((x) => x.type !== 'random');
   const randoms = existing.filter((x) => x.type === 'random');
   const current = selectedStrategy(ov);
+  const pending = notStarted(ov).map((x) => h('option', { value: x.name, text: `${x.name} (starts at next decide)`, disabled: true }));
   const option = (x) => h('option', { value: x.name, text: `${x.name}${x.halted ? ' (halted)' : ''}` });
   const sel = $('strategy-select');
   sel.replaceChildren(
-    named.length ? h('optgroup', { label: 'Strategies' }, named.map(option)) : null,
+    named.length || pending.length ? h('optgroup', { label: 'Strategies' }, named.map(option), pending) : null,
     randoms.length ? h('optgroup', { label: 'Random agents' }, randoms.map(option)) : null,
   );
   if (current) sel.value = current;
@@ -753,7 +763,7 @@ function fillStrategySelects(ov) {
     h('option', { value: '', text: 'All except random agents' }),
     randoms.length ? h('option', { value: 'random', text: 'Random agents only' }) : null,
     h('option', { value: '*', text: 'Everything' }),
-    named.length ? h('optgroup', { label: 'One strategy' }, named.map((x) => h('option', { value: x.name, text: x.name }))) : null,
+    named.length || pending.length ? h('optgroup', { label: 'One strategy' }, named.map((x) => h('option', { value: x.name, text: x.name })), pending.map((o) => o.cloneNode(true))) : null,
   );
   const allowed = new Set(['', 'random', '*', ...named.map((x) => x.name)]);
   if (!allowed.has(state.decisionFilter)) state.decisionFilter = '';
@@ -1260,9 +1270,9 @@ function renderDecision(d) {
         h('summary', {}, h('span', { class: 'status' }, icon(st, word), `Attempt ${c.attempt}: ${word}`), h('span', { class: 'muted', text: ` (${meta})` })),
         c.validation_error ? [h('p', { class: 'secondary', text: 'Why it was rejected' }), h('pre', { text: c.validation_error })] : null,
         c.error ? [h('p', { class: 'secondary', text: 'Error' }), h('pre', { text: c.error })] : null,
-        c.thinking ? h('details', {}, h('summary', { text: `Thinking (${f.int(c.thinking.length)} characters)` }), h('pre', { text: c.thinking })) : null,
+        c.thinking ? h('details', { open: !c.response?.trim() }, h('summary', { text: `Thinking (${f.int(c.thinking.length)} characters)` }), h('pre', { text: c.thinking })) : null,
         h('p', { class: 'secondary', text: 'Reply' }),
-        h('pre', { text: c.response ?? '(no reply)' }),
+        h('pre', { text: c.response == null ? '(no reply)' : c.response.trim() ? c.response : '(empty reply)' }),
         h('details', {}, h('summary', { text: 'Message sent to the model' }), h('pre', { text: c.request?.user ?? '' })),
       );
       parts.push(box);
