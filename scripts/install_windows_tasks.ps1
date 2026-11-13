@@ -2,13 +2,34 @@
 #   papertrade-scheduler  starts at sign-in and is re-launched every 10 min if it died
 #   papertrade-backup     daily SQLite backup at 10:30
 # Re-run to update; -Uninstall removes both. Does not start anything.
-param([switch]$Uninstall)
+# -Restart stops the scheduler (the task AND its python process) and starts it again, e.g. after a code update.
+param([switch]$Uninstall, [switch]$Restart)
 $ErrorActionPreference = 'Stop'
 $names = 'papertrade-scheduler', 'papertrade-backup'
 
+# Stop-ScheduledTask only kills the PowerShell wrapper; the python scheduler keeps running, so kill it too.
+function Get-SchedulerProcs { @(Get-CimInstance Win32_Process -Filter "Name = 'python.exe'" | Where-Object { $_.CommandLine -like '*papertrade scheduler*' }) }
+function Stop-SchedulerProcs {
+    Get-SchedulerProcs | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    $deadline = (Get-Date).AddSeconds(10)
+    while ((Get-SchedulerProcs).Count -gt 0 -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
+    if ((Get-SchedulerProcs).Count -gt 0) { Write-Warning 'A scheduler python process is still running.' }
+}
+
 if ($Uninstall) {
     foreach ($n in $names) { Unregister-ScheduledTask -TaskName $n -Confirm:$false -ErrorAction SilentlyContinue }
+    Stop-SchedulerProcs
     Write-Host 'Removed.'
+    return
+}
+
+if ($Restart) {
+    Stop-ScheduledTask -TaskName $names[0] -ErrorAction SilentlyContinue
+    Stop-SchedulerProcs
+    Start-ScheduledTask -TaskName $names[0]
+    Start-Sleep -Seconds 3
+    $pids = (Get-SchedulerProcs | ForEach-Object { $_.ProcessId }) -join ', '
+    Write-Host "Restarted. Scheduler python pid(s): $pids"
     return
 }
 

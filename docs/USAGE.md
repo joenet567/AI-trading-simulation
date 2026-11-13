@@ -325,6 +325,10 @@ market hours:
   the next 10-minute check unless you also run `Disable-ScheduledTask papertrade-scheduler`), or
   remove both with
   `powershell -ExecutionPolicy Bypass -File scripts\install_windows_tasks.ps1 -Uninstall`.
+  After updating the code, run `powershell -ExecutionPolicy Bypass -File scripts\install_windows_tasks.ps1 -Restart`
+  (the scheduler reloads `config.yaml` before each job, but not the code). Stopping the task alone
+  leaves the Python process running, so use `-Restart` or `-Uninstall`. A second scheduler exits
+  by itself (one lock file, `data\papertrade.sqlite.scheduler.lock`).
 
 When the scheduler starts it runs any of today's jobs that were missed, but a `decide` missed
 while the computer slept cannot be recovered for that day. An always-on machine is more

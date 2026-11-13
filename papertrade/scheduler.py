@@ -12,8 +12,12 @@ a catch-up pass when it starts, so a restart during the trading day loses nothin
 from __future__ import annotations
 
 import logging
+import os
+import sys
 from collections.abc import Callable
-from datetime import datetime
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import IO
 
 from apscheduler.schedulers.blocking import BlockingScheduler
 from apscheduler.triggers.cron import CronTrigger
@@ -26,6 +30,43 @@ log = logging.getLogger(__name__)
 JOBS = ("decide", "settle", "mark")
 # How late a job may still start if the process was busy or the machine was asleep.
 GRACE_SECONDS = {"decide": 3 * 3600, "settle": 4 * 3600, "mark": 6 * 3600}
+
+
+def acquire_single_instance(path: Path) -> IO[str] | None:
+    """Take an exclusive OS lock on `path` and write our pid there; None if another process holds it.
+
+    The OS drops the lock when the process dies. Keep the returned handle open as long as it should hold.
+    The lock sits on one byte at offset 1024 so the pid text at offset 0 stays readable by others.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = open(path, "a+", encoding="utf-8")
+    try:
+        if sys.platform == "win32":
+            import msvcrt
+
+            handle.seek(1024)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        return None
+    handle.seek(0)
+    handle.truncate(0)
+    handle.write(f"{os.getpid()} {datetime.now(timezone.utc).isoformat(timespec='seconds')}\n")
+    handle.flush()
+    return handle
+
+
+def lock_holder(path: Path) -> str:
+    """'pid N since T' for whoever wrote the lock file, or 'unknown pid' if it cannot be read."""
+    try:
+        pid, since = path.read_text(encoding="utf-8").split()[:2]
+        return f"pid {pid} since {since}"
+    except (OSError, ValueError):
+        return "unknown pid"
 
 
 def job_times(schedule: ScheduleConfig) -> dict[str, str]:

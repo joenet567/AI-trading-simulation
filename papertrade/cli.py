@@ -186,11 +186,18 @@ def _run_job(args: argparse.Namespace, job_name: str) -> int:
 
 def cmd_scheduler(args: argparse.Namespace) -> int:
     """Run decide, settle and mark on New York time until interrupted."""
-    from .scheduler import job_times, run_forever
+    from .scheduler import acquire_single_instance, job_times, lock_holder, run_forever
 
     from .config import Secrets
 
     runtime = _load(args)  # fail fast on a bad configuration
+    lock_path = runtime.db_path.with_name(runtime.db_path.name + ".scheduler.lock")
+    lock = acquire_single_instance(lock_path)  # held until this process exits
+    if lock is None:
+        message = f"another scheduler is already running ({lock_holder(lock_path)}); this one exits"
+        log.warning(message)
+        print(message, file=sys.stderr)
+        return 0
     _strategies(runtime)  # ...or on a prompt that does not match its lock
     for name in (Secrets.ALPACA_API_KEY, Secrets.ALPACA_SECRET_KEY):
         runtime.secrets.require(name)  # ...or on missing Alpaca keys
