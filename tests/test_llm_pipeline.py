@@ -30,7 +30,7 @@ def reply(weights, cash, reasoning="because") -> str:
 
 GOOD = reply({"AAA": 0.2, "BBB": 0.15}, 0.65)
 GREEDY = reply({"AAA": 0.6, "BBB": 0.3}, 0.1)  # far above the 20% cap
-INVALID = reply({"AAA": 0.9, "BBB": 0.9}, 0.9)
+INVALID = reply({"AAA": 1.0, "BBB": 1.0, "CCC": 1.0, "DDD": 1.0}, 0.6)  # sums to 4.6, too far off to rescale
 SCORES = json.dumps({"scores": {s: {"score": 0.5, "confidence": 0.5, "reason": "fine"} for s in SYMBOLS}})
 
 
