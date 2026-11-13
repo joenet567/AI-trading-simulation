@@ -66,19 +66,20 @@ strategies:
   - name: random                    # expands to random_s0 .. random_s9
     type: random
     # fraction: how far to move towards each sampled target; tune it to match the LLM's turnover.
-    params: {seeds: 10, fraction: 0.25}
+    params: {seeds: 50, fraction: 0.25}
 
   # --- LLM strategies -------------------------------------------------------------------
   # A strategy instance = type + provider + model + prompt file + flags, so the same prompt can
   # run on a local and a cloud model side by side. Set `enabled: true` once the provider is
   # reachable. Prompts live in prompts/ and are pinned by hash in prompts/prompts.lock.
-  - name: llm_trader_local          # Variant A: the model returns target weights
+  - name: local_trader         # Variant A: the model returns target weights
     type: llm_trader
-    enabled: false
+    enabled: true
     provider: ollama_local
-    model: llama3.1:8b              # example name: use a model you have pulled in Ollama
+    model: qwen3.5:4b            # example name: use a model you have pulled in Ollama
     prompt: trader_v1
     temperature: 0.2
+    max_tokens: 14000            # thinking models spend most of the budget reasoning before answering
 
   - name: llm_trader_cloud
     type: llm_trader
@@ -88,13 +89,32 @@ strategies:
     prompt: trader_v1
     temperature: 0.2
 
-  - name: llm_analyst_local         # Variant B: the model scores tickers, code maps scores to weights
+  - name: local_analyst      # Variant B: the model scores tickers, code maps scores to weights
     type: llm_analyst
-    enabled: false
+    enabled: true
     provider: ollama_local
-    model: llama3.1:8b
+    model: qwen3.5:4b
     prompt: analyst_v1
     temperature: 0.2
+    max_tokens: 8000             # thinking models spend most of the budget reasoning before answering
+
+  - name: local_trader_9b      # Variant A on a 9B model (Qwen3.5 9B, abliterated community build)
+    type: llm_trader
+    enabled: true
+    provider: ollama_local
+    model: huihui-9b:latest
+    prompt: trader_v1
+    temperature: 0.2
+    max_tokens: 12000            # thinking models spend most of the budget reasoning before answering
+
+  - name: local_analyst_9b     # Variant B on the same 9B model
+    type: llm_analyst
+    enabled: true
+    provider: ollama_local
+    model: huihui-9b:latest
+    prompt: analyst_v1
+    temperature: 0.2
+    max_tokens: 8000             # thinking models spend most of the budget reasoning before answering
 
   # Ablation examples (same model and prompt, different inputs):
   # - {name: llm_trader_local_nonews, type: llm_trader, provider: ollama_local, model: "llama3.1:8b",
@@ -106,8 +126,8 @@ providers:
   ollama_local:
     type: ollama
     base_url: http://localhost:11434
-    timeout_seconds: 600
-    num_ctx: 16384                  # Ollama's default context is small and would truncate the snapshot
+    timeout_seconds: 1200           # the 9B model runs ~16 tokens/s, so a 12000-token reply can take ~13 minutes
+    num_ctx: 24576                  # room for a ~7.5k-token prompt plus a 14000-token reply
 
   openai:                           # any OpenAI-compatible API: base_url + api key + model
     type: openai_compatible
