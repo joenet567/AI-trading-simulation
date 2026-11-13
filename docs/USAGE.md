@@ -309,8 +309,22 @@ market hours:
   caffeinate -is python -m papertrade scheduler
   ```
 
-- **Windows:** in Settings, under power, set sleep to *Never* while plugged in, and leave
-  `python -m papertrade scheduler` running in a terminal window.
+- **Windows:** in Settings, under power, set sleep to *Never* while plugged in (and on a laptop
+  do not close the lid unless the lid action is *Do nothing*). Then, once:
+
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File scripts\install_windows_tasks.ps1
+  Start-ScheduledTask papertrade-scheduler
+  ```
+
+  This registers two Task Scheduler tasks for your user. `papertrade-scheduler` starts at sign-in
+  and is relaunched within 10 minutes if it dies (never two copies at once); `papertrade-backup`
+  copies the database to `data\backups\` daily at 10:30. They run only while you are signed in,
+  as does Ollama, so after a Windows Update restart you must sign in again. Output goes to
+  `logs\papertrade.log`. To stop: `Stop-ScheduledTask papertrade-scheduler` (it comes back at
+  the next 10-minute check unless you also run `Disable-ScheduledTask papertrade-scheduler`), or
+  remove both with
+  `powershell -ExecutionPolicy Bypass -File scripts\install_windows_tasks.ps1 -Uninstall`.
 
 When the scheduler starts it runs any of today's jobs that were missed, but a `decide` missed
 while the computer slept cannot be recovered for that day. An always-on machine is more
@@ -386,6 +400,9 @@ A daily cron entry (adjust paths; this keeps one file per day):
 ```cron
 30 10 * * * cd /opt/papertrade && .venv/bin/python -c "import sqlite3,datetime; sqlite3.connect('data/papertrade.sqlite').backup(sqlite3.connect(f'data/backup-{datetime.date.today()}.sqlite'))"
 ```
+
+On Windows, the `papertrade-backup` task from section 9 does this daily (`scripts\backup_db.py`,
+files in `data\backups\`).
 
 Copy backups off the machine now and then.
 
