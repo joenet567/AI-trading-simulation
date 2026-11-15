@@ -47,16 +47,21 @@ def test_empty_config_gives_spec_defaults(tmp_path):
     assert runtime.db_path == tmp_path / "data" / "papertrade.sqlite"
 
 
-def test_shipped_config_yaml_loads_and_matches_defaults(tmp_path):
+def test_shipped_config_yaml_loads_and_is_consistent(tmp_path):
+    # config.yaml is the live experiment config: strategies, providers and their params may be tuned.
     shipped = load_runtime(REPO / "config.yaml", env_path=tmp_path / "absent.env", environ={}).settings
     defaults = Settings()
-    # Everything except the example LLM strategies (shipped disabled) and their providers is the default.
-    assert [s for s in shipped.strategies if s.enabled] == defaults.strategies
     strip = {"strategies": [], "providers": {}}
     assert shipped.model_copy(update=strip) == defaults.model_copy(update=strip)
-    examples = [s for s in shipped.strategies if not s.enabled]
-    assert {s.type for s in examples} == {"llm_trader", "llm_analyst"} and all(s.temperature == 0.2 for s in examples)
-    assert {s.provider for s in examples} <= set(shipped.providers)
+
+    llm_types = {"llm_trader", "llm_analyst"}
+    baselines = [(s.name, s.type) for s in shipped.strategies if s.enabled and s.type not in llm_types]
+    assert baselines == [(s.name, s.type) for s in defaults.strategies]
+    llms = [s for s in shipped.strategies if s.type in llm_types]
+    assert llms
+    for s in llms:
+        assert s.provider in shipped.providers, s.name
+        assert (REPO / "prompts" / f"{s.prompt}.md").is_file(), s.name
     assert shipped.providers["ollama_local"].base_url == "http://localhost:11434"
 
 

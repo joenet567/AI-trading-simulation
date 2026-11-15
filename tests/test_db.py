@@ -79,3 +79,11 @@ def test_new_york_wall_clock_follows_us_daylight_saving():
     assert ny_datetime(datetime(2026, 7, 15).date(), "09:00").hour == 13
     # Late evening UTC is still the same New York date; early UTC morning is the day before.
     assert ny_date(datetime(2026, 1, 16, 3, 0, tzinfo=UTC)).isoformat() == "2026-01-15"
+
+
+def test_init_db_adds_the_thinking_column_to_an_older_llm_calls_table(tmp_path):
+    conn = db.open_db(tmp_path / "t.sqlite")
+    conn.execute("ALTER TABLE llm_calls DROP COLUMN thinking")
+    db.init_db(conn)
+    assert "thinking" in [r[1] for r in conn.execute("PRAGMA table_info(llm_calls)")]
+    conn.close()

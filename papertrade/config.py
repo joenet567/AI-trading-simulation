@@ -90,8 +90,10 @@ class ScheduleConfig(_Model):
     decide_time: str = "09:00"
     settle_time: str = "09:35"
     mark_time: str = "16:15"
+    # Wakes the GPU and loads the local models shortly before decide (not a job_runs job).
+    warmup_time: str = "08:45"
 
-    @field_validator("decide_time", "settle_time", "mark_time")
+    @field_validator("decide_time", "settle_time", "mark_time", "warmup_time")
     @classmethod
     def _hhmm(cls, value: str) -> str:
         parse_hhmm(value)

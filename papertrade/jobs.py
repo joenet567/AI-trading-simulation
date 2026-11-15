@@ -252,11 +252,11 @@ def _decide_one(
         decision_id = cursor.lastrowid
         if trace is not None:
             conn.executemany(
-                "INSERT INTO llm_calls (decision_id, strategy, trading_date, attempt, provider, model, request, response, error, "
+                "INSERT INTO llm_calls (decision_id, strategy, trading_date, attempt, provider, model, request, response, thinking, error, "
                 "valid, validation_error, tokens_in, tokens_out, latency_ms, cost_usd, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 [(decision_id, strategy.name, trading_date.isoformat(), a.number, trace.provider, trace.model,
-                  dump_json(a.request), a.response, a.error, int(a.valid), a.validation_error, a.tokens_in, a.tokens_out,
+                  dump_json(a.request), a.response, a.thinking, a.error, int(a.valid), a.validation_error, a.tokens_in, a.tokens_out,
                   a.latency_ms, a.cost_usd, iso(now)) for a in trace.attempts],
             )  # fmt: skip
         conn.executemany(

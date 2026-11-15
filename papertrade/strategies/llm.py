@@ -50,6 +50,7 @@ class Attempt:
     tokens_out: int | None = None
     latency_ms: float | None = None
     cost_usd: float | None = None
+    thinking: str | None = None  # reasoning returned separately from the reply, if any
 
 
 @dataclass
@@ -171,13 +172,19 @@ class LLMStrategy(Strategy):
                 user = first_user  # nothing to correct: ask again with the original message
                 continue
 
-            attempt.response = response.text
+            attempt.response, attempt.thinking = response.text, response.thinking
             attempt.tokens_in, attempt.tokens_out = response.tokens_in, response.tokens_out
             attempt.latency_ms, attempt.cost_usd = response.latency_ms, response.cost_usd
             try:
                 proposal, parsed = self.parse(response.text, snapshot)
             except OutputError as exc:
                 attempt.validation_error = str(exc)[:2000]
+                if response.thinking and not response.text.strip():
+                    used = f"{response.tokens_out} tokens of " if response.tokens_out else ""
+                    attempt.validation_error += (
+                        f" (the model produced {used}thinking but no answer; it may have run out of max_tokens while thinking"
+                        " - raise max_tokens or turn thinking off with extra_body: {think: false})"
+                    )
                 trace.status, trace.failure = "hold_invalid_output", f"invalid output: {attempt.validation_error}"
                 user = self.prompt.render_retry(first_user, response.text[:PREVIOUS_RESPONSE_LIMIT], attempt.validation_error)
                 continue

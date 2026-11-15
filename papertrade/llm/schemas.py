@@ -14,7 +14,9 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from ..strategies.base import Proposal
 
-SUM_TOLERANCE = 0.01
+# Small models rarely add up to exactly 1, so any total in this range is accepted and rescaled.
+SUM_MIN = 0.5
+SUM_MAX = 4.0
 REASONING_MAX = 600
 REASON_MAX = 200
 
@@ -100,9 +102,10 @@ def parse_trader(text: str, universe: list[str]) -> TraderOutput:
         if not (weight == weight and 0.0 <= weight <= 1.0):  # also rejects NaN
             raise OutputError(f"target_weights.{symbol} must be between 0 and 1, got {weight}")
     total = fsum(output.target_weights.values()) + output.cash_weight
-    if abs(total - 1.0) > SUM_TOLERANCE + 1e-9:  # the tolerance is inclusive; 1e-9 absorbs float error
+    if not (SUM_MIN - 1e-9 <= total <= SUM_MAX + 1e-9):  # the range is inclusive; 1e-9 absorbs float error
         raise OutputError(
-            f"target_weights plus cash_weight must sum to 1 (within {SUM_TOLERANCE}); they sum to {total:.4f}"
+            f"target_weights plus cash_weight must sum to 1; they sum to {total:.4f}, "
+            f"too far off to rescale (allowed {SUM_MIN:g} to {SUM_MAX:g})"
         )
     return output
 
@@ -121,10 +124,15 @@ def parse_analyst(text: str, universe: list[str]) -> AnalystOutput:
 
 
 def trader_to_proposal(output: TraderOutput) -> Proposal:
-    """Weights as given, rescaled so that weights plus cash sum to exactly 1."""
+    """Weights as given, rescaled so that weights plus cash sum to exactly 1.
+
+    A total more than 0.01 away from 1 is noted at the front of the proposal note."""
     total = fsum(output.target_weights.values()) + output.cash_weight
     weights = {s: w / total for s, w in output.target_weights.items()}
-    return Proposal.from_weights(weights, note=output.reasoning)
+    note = output.reasoning
+    if abs(total - 1.0) > 0.01:
+        note = f"weights summed to {total:.2f}; rescaled to 1. {note}"
+    return Proposal.from_weights(weights, note=note)
 
 
 def scores_to_proposal(output: AnalystOutput, max_weight: float) -> Proposal:
