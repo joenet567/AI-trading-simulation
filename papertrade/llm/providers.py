@@ -10,6 +10,7 @@ Providers never retry and never interpret the output: the strategy does both.
 
 from __future__ import annotations
 
+import logging
 import re
 import time
 from abc import ABC, abstractmethod
@@ -18,8 +19,10 @@ from typing import Any
 
 import httpx
 
-from ..config import ConfigError, ProviderConfig, Secrets
+from ..config import ConfigError, ProviderConfig, Secrets, Settings
 from ..redact import redact
+
+log = logging.getLogger(__name__)
 
 
 class LLMError(RuntimeError):
@@ -33,6 +36,11 @@ class LLMResponse:
     tokens_out: int | None
     latency_ms: float
     cost_usd: float | None  # None when the price of the model is not configured
+    thinking: str | None = None  # the model's reasoning, when the server returns it separately
+
+
+def _thinking(*values: Any) -> str | None:
+    return next((v for v in values if isinstance(v, str) and v), None)
 
 
 def _int(value: Any) -> int | None:
@@ -122,7 +130,8 @@ class OllamaProvider(LLMProvider):
         if not isinstance(text, str):
             raise LLMError(f"{self.name}: response has no message content")
         tokens_in, tokens_out = _int(data.get("prompt_eval_count")), _int(data.get("eval_count"))
-        return LLMResponse(text, tokens_in, tokens_out, latency_ms, self._cost(tokens_in, tokens_out, unknown=0.0))
+        thinking = _thinking(message.get("thinking"))
+        return LLMResponse(text, tokens_in, tokens_out, latency_ms, self._cost(tokens_in, tokens_out, unknown=0.0), thinking)
 
 
 class OpenAICompatibleProvider(LLMProvider):
@@ -155,14 +164,16 @@ class OpenAICompatibleProvider(LLMProvider):
         headers = {"Authorization": f"Bearer {self._api_key}"} if self._api_key else {}
         data, latency_ms = self._post("/chat/completions", body, headers)
         try:
-            text = data["choices"][0]["message"]["content"]
+            message = data["choices"][0]["message"]
+            text = message["content"]
         except (KeyError, IndexError, TypeError) as exc:
             raise LLMError(f"{self.name}: response has no choices[0].message.content") from exc
         if not isinstance(text, str):
             raise LLMError(f"{self.name}: the model returned no text (possibly a refusal)")
         usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
         tokens_in, tokens_out = _int(usage.get("prompt_tokens")), _int(usage.get("completion_tokens"))
-        return LLMResponse(text, tokens_in, tokens_out, latency_ms, self._cost(tokens_in, tokens_out, unknown=None))
+        thinking = _thinking(message.get("reasoning_content"), message.get("reasoning"))
+        return LLMResponse(text, tokens_in, tokens_out, latency_ms, self._cost(tokens_in, tokens_out, unknown=None), thinking)
 
 
 def build_provider(
@@ -182,3 +193,44 @@ def build_provider(
         if not api_key:
             raise ConfigError(f"provider {name}: {config.api_key_env} is not set in .env")
     return OpenAICompatibleProvider(name, config, model, temperature, max_tokens, client, api_key=api_key)
+
+
+def warm_up_local_models(settings: Settings, client: httpx.Client | None = None) -> list[str]:
+    """Load each Ollama model the enabled LLM strategies use, so decide does not pay the cold start.
+
+    Models are warmed in reverse of decide's order: the one decide needs first is loaded last and
+    stays resident (only one fits in a small GPU). Never raises; returns one summary line per model.
+    """
+    wanted: dict[tuple[str, str], ProviderConfig] = {}
+    for strategy in settings.strategies:
+        config = settings.providers.get(strategy.provider or "")
+        if strategy.enabled and strategy.is_llm and config is not None and config.type == "ollama":
+            wanted.setdefault((config.base_url, strategy.model or ""), config)
+    http = client or httpx.Client()
+    summary: list[str] = []
+    try:
+        for (base_url, model), config in reversed(list(wanted.items())):
+            body = {
+                "model": model,
+                "messages": [{"role": "user", "content": "ok"}],
+                "stream": False,
+                "think": False,
+                "keep_alive": "30m",
+                "options": {"num_ctx": config.num_ctx, "num_predict": 1},
+            }
+            started = time.perf_counter()
+            try:
+                response = http.post(base_url + "/api/chat", json=body, timeout=config.timeout_seconds)
+                response.raise_for_status()
+            except Exception as exc:  # warming is best effort
+                message = redact(f"{model}: warm-up failed after {time.perf_counter() - started:.1f}s: {type(exc).__name__}: {exc}")
+                log.warning(message)
+                summary.append(message)
+                continue
+            message = f"{model}: warmed in {time.perf_counter() - started:.1f}s"
+            log.info(message)
+            summary.append(message)
+    finally:
+        if client is None:
+            http.close()
+    return summary

@@ -41,19 +41,42 @@ def test_valid_trader_output_becomes_a_proposal():
     assert proposal.note == "because" and not proposal.is_hold
 
 
-def test_weights_within_the_tolerance_are_rescaled_to_sum_to_exactly_one():
+def test_weights_slightly_off_one_are_rescaled_to_sum_to_exactly_one():
     output = parse_trader(trader(target_weights={"AAA": 0.303, "SPY": 0.202}, cash_weight=0.505), UNIVERSE)  # sums to 1.01
     proposal = trader_to_proposal(output)
     assert sum(proposal.target_weights.values()) + proposal.cash_weight == pytest.approx(1.0, abs=1e-6)
     assert proposal.target_weights["AAA"] == pytest.approx(0.3, abs=1e-6)
 
 
+def test_a_total_of_1_17_is_rescaled_and_noted():
+    output = parse_trader(trader(cash_weight=0.67), UNIVERSE)  # 0.3 + 0.2 + 0.67 = 1.17
+    proposal = trader_to_proposal(output)
+    assert sum(proposal.target_weights.values()) + proposal.cash_weight == pytest.approx(1.0, abs=1e-6)
+    assert proposal.note == "weights summed to 1.17; rescaled to 1. because"
+
+
+def test_a_total_of_exactly_one_gets_no_note_prefix():
+    assert trader_to_proposal(parse_trader(trader(), UNIVERSE)).note == "because"
+    near = parse_trader(trader(cash_weight=0.505), UNIVERSE)  # 1.005, within 0.01 of 1
+    assert trader_to_proposal(near).note == "because"
+
+
+@pytest.mark.parametrize(
+    "weights,cash",
+    [
+        ({"AAA": 0.5}, 0.0),  # 0.5, the lower bound
+        ({"AAA": 1.0, "BBB": 1.0, "CCC": 1.0, "SPY": 1.0}, 0.0),  # 4.0, the upper bound
+    ],
+)
+def test_totals_at_the_edges_of_the_allowed_range_are_accepted(weights, cash):
+    assert parse_trader(trader(target_weights=weights, cash_weight=cash), UNIVERSE)
+
+
 @pytest.mark.parametrize(
     "reply,problem",
     [
-        (trader(cash_weight=0.6), "sum to 1"),  # 1.1
-        (trader(cash_weight=0.4), "sum to 1"),  # 0.9
-        (trader(target_weights={"AAA": 0.3, "SPY": 0.2125}), "sum to 1"),  # 1.0125, just outside the tolerance
+        (trader(target_weights={"AAA": 0.2, "SPY": 0.2}, cash_weight=0.0), "too far off to rescale"),  # 0.4
+        (trader(target_weights={"AAA": 1.0, "BBB": 1.0, "CCC": 1.0, "SPY": 1.0}, cash_weight=0.5), "allowed 0.5 to 4"),  # 4.5
         (trader(target_weights={"AAA": -0.1, "SPY": 0.6}), "between 0 and 1"),
         (trader(target_weights={"AAA": 1.4}, cash_weight=0.0), "between 0 and 1"),
         (trader(cash_weight=-0.1), "cash_weight"),

@@ -13,7 +13,7 @@ fully logged experiment, not a money-maker.
 
 ## How it works
 
-Three jobs run each US trading day, on New York time:
+Three jobs run each US trading day, on New York time (plus a 08:45 warm-up that wakes the GPU and loads the local models before `decide`; 00:45 Sydney in US winter):
 
 | Job | When (New York) | What it does |
 | --- | --- | --- |
@@ -196,7 +196,7 @@ strategies:
   differences. Put model prices under `pricing` to get a cost estimate per call.
 - Temperature defaults to 0.2. `temperature: null` omits it for models that reject it.
 - **Validation.** The reply must be one JSON object matching the schema. Unknown tickers, weights
-  outside 0-1, a sum off by more than 0.01, text that is too long, extra fields and malformed
+  outside 0-1, a sum outside 0.5-4 (anything inside is rescaled to 1), text that is too long, extra fields and malformed
   JSON are all rejected. On an invalid reply the model is asked once more with the validation
   error included. If that also fails, the strategy holds its positions and the failure is
   logged and alerted.

@@ -28,18 +28,20 @@ def next_fire(job, after: datetime) -> datetime:
     return job.trigger.get_next_fire_time(None, after).astimezone(UTC)
 
 
-def test_three_jobs_at_the_configured_new_york_times():
+def test_jobs_at_the_configured_new_york_times():
     jobs = triggers()
-    assert list(jobs) == ["decide", "settle", "mark"]
+    assert list(jobs) == ["decide", "settle", "mark", "warmup"]
     assert job_times(SCHEDULE) == {"decide": "09:00", "settle": "09:35", "mark": "16:15"}
     for job in jobs.values():
         assert str(job.trigger.timezone) == "America/New_York"
-        assert job.coalesce is True and job.max_instances == 1 and job.misfire_grace_time >= 3600
+        assert job.coalesce is True and job.max_instances == 1 and job.misfire_grace_time >= 1800
 
     monday = utc(2026, 11, 9, 5)  # midnight New York
     assert next_fire(jobs["decide"], monday) == ny(date(2026, 11, 9), "09:00")
     assert next_fire(jobs["settle"], monday) == ny(date(2026, 11, 9), "09:35")
     assert next_fire(jobs["mark"], monday) == ny(date(2026, 11, 9), "16:15")
+    assert next_fire(jobs["warmup"], monday) == ny(date(2026, 11, 9), "08:45")
+    assert next_fire(jobs["warmup"], ny(date(2026, 11, 6), "17:00")) == ny(date(2026, 11, 9), "08:45")  # weekdays only
 
 
 def test_times_follow_us_daylight_saving_not_australian():
@@ -94,7 +96,8 @@ def test_due_today_lists_jobs_whose_time_has_passed():
     assert due_today(SCHEDULE, ny(monday, "08:59")) == []
     assert due_today(SCHEDULE, ny(monday, "09:00")) == ["decide"]
     assert due_today(SCHEDULE, ny(monday, "10:00")) == ["decide", "settle"]
-    assert due_today(SCHEDULE, ny(monday, "18:00")) == ["decide", "settle", "mark"]
+    assert due_today(SCHEDULE, ny(monday, "18:00")) == ["decide", "settle", "mark"]  # never "warmup": pointless after a restart
+    assert due_today(SCHEDULE, ny(monday, "08:50")) == []
     assert due_today(SCHEDULE, ny(date(2026, 11, 7), "18:00")) == []  # Saturday
     # 20:00 New York on Monday is already Tuesday in UTC (and in Sydney): still Monday's jobs.
     assert due_today(SCHEDULE, utc(2026, 11, 10, 1, 0)) == ["decide", "settle", "mark"]
@@ -109,7 +112,7 @@ def test_start_runs_a_catch_up_pass_then_the_schedule(monkeypatch):
     started = []
     monkeypatch.setattr("papertrade.scheduler.BlockingScheduler.start", lambda self: started.append(len(self.get_jobs())))
     run_forever(SCHEDULE, ran.append, ny(date(2026, 11, 9), "10:00"))
-    assert ran == ["decide", "settle"] and started == [3]
+    assert ran == ["decide", "settle"] and started == [4]
 
     def interrupted(self):
         raise KeyboardInterrupt

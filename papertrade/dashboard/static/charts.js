@@ -80,11 +80,13 @@ const pathOf = (pts) => pts.map(([x, y], i) => `${i ? 'L' : 'M'}${x.toFixed(1)},
  *   band: { min, q1, median, q3, max: [number|null], label } | null,
  *   hidden: Set of keys ('random' hides the band),
  *   yFormat: (v) => string, height, label (accessible name),
- *   refLines: [{ y, label }], areaToZero: bool, endLabels: bool, emptyText
+ *   refLines: [{ y, label }], areaToZero: bool, endLabels: bool, emptyText,
+ *   zeroBaseline: bool (default true; false fits the y-axis to the data only),
+ *   markers: [{ i, y, kind: 'buy'|'sell', slot: number|null, tip: Node[] }]  (slot null = band grey)
  * }
  */
 export function lineChart(root, cfg) {
-  const { dates, series, band = null, hidden = new Set(), yFormat, height = 300, refLines = [], areaToZero = false } = cfg;
+  const { dates, series, band = null, hidden = new Set(), yFormat, height = 300, refLines = [], areaToZero = false, zeroBaseline = true, markers = [] } = cfg;
   const tickFormat = cfg.tickFormat || yFormat;
   root.replaceChildren();
   if (!dates.length) {
@@ -107,10 +109,11 @@ export function lineChart(root, cfg) {
   const pw = width - m.left - m.right;
   const ph = height - m.top - m.bottom;
 
-  const all = [0];
+  const all = zeroBaseline ? [0] : [];
   for (const x of visible) for (const v of x.values) if (v !== null && v !== undefined) all.push(v);
   if (showBand) for (const k of ['min', 'max']) for (const v of band[k]) if (v !== null) all.push(v);
   for (const r of refLines) all.push(r.y);
+  for (const k of markers) all.push(k.y);
   let lo = Math.min(...all);
   let hi = Math.max(...all);
   if (hi - lo < 1e-6) {
@@ -194,6 +197,37 @@ export function lineChart(root, cfg) {
   const hoverDots = s('g');
   const overlay = s('rect', { x: m.left, y: m.top, width: pw, height: ph, class: 'overlay' });
   svg.append(cross, hoverDots, overlay);
+
+  // Buy / sell markers sit above the hover layer so they can show their own tooltip.
+  // Named markers that share a session and side would sit on one point, so they fan out sideways around the
+  // session (never more than the gap to the next session; stacked when that leaves under 3px per step).
+  // Random agents stay on the session, drawn first so they end up underneath.
+  const groups = new Map();
+  for (const k of markers) {
+    if (k.slot === null) continue;
+    const key = `${k.i}|${k.kind}`;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(k);
+  }
+  const gap = n > 1 ? pw / (n - 1) : pw;
+  const offsets = new Map();
+  for (const group of groups.values()) {
+    let step = 7;
+    if (group.length > 1) {
+      step = Math.min(step, (1.0 * gap) / (group.length - 1));
+      if (step < 3) step = 0;
+    }
+    group.forEach((k, j) => offsets.set(k, (j - (group.length - 1) / 2) * step));
+  }
+  for (const k of [...markers.filter((q) => q.slot === null), ...markers.filter((q) => q.slot !== null)]) {
+    const x = X(k.i) + (offsets.get(k) || 0);
+    const y = Y(k.y);
+    const d = k.kind === 'buy' ? `M${x},${y - 5}L${x + 4.5},${y + 3.5}L${x - 4.5},${y + 3.5}Z` : `M${x},${y + 5}L${x + 4.5},${y - 3.5}L${x - 4.5},${y - 3.5}Z`;
+    const mark = s('path', { d, class: `marker ${k.slot === null ? 'band' : `k${k.slot}`}` });
+    mark.addEventListener('pointermove', (e) => showTip(k.tip, e.clientX, e.clientY));
+    mark.addEventListener('pointerleave', hideTip);
+    svg.append(mark);
+  }
   let current = -1;
 
   const show = (i, clientX, clientY) => {

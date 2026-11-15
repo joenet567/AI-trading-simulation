@@ -134,6 +134,7 @@ CREATE TABLE IF NOT EXISTS llm_calls (
     model         TEXT NOT NULL,
     request       TEXT NOT NULL,           -- JSON {system, user, json_schema, temperature}
     response      TEXT,
+    thinking      TEXT,                    -- the model's reasoning, when returned separately
     error         TEXT,
     valid         INTEGER NOT NULL,
     validation_error TEXT,
@@ -338,6 +339,8 @@ def connect(path: str | Path) -> sqlite3.Connection:
 def init_db(conn: sqlite3.Connection) -> None:
     """Create tables if needed and check the schema version. Safe to call repeatedly."""
     conn.executescript(SCHEMA)
+    if "thinking" not in [r[1] for r in conn.execute("PRAGMA table_info(llm_calls)")]:
+        conn.execute("ALTER TABLE llm_calls ADD COLUMN thinking TEXT")  # added after the first release
     row = conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
     if row is None:
         conn.execute(

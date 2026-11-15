@@ -72,6 +72,7 @@ class Experiment:
             [reply({"AAA": 0.2, "BBB": 0.15}, 0.65), "garbage", "more garbage", reply({"CCC": 0.2}, 0.8), reply({"CCC": 0.2}, 0.8)],
             name="local",
             model="fake-model",
+            thinking="weighing AAA against BBB",
         )
         strategies = build_strategies(self.settings, baselines_only=True)
         strategies.append(
@@ -124,7 +125,7 @@ ENDPOINTS = [
     "/api/overview", "/api/metrics", "/api/equity", "/api/strategy?name=llm_trader", "/api/strategy?name=random_s0",
     "/api/decisions", "/api/decisions?strategy=random&problems=1", "/api/decision?id=1", "/api/replay?id=1",
     "/api/llm", "/api/risk", "/api/errors", "/api/jobs", "/api/data",
-    "/api/metrics?start=2026-11-10", "/api/equity?start=2026-11-10&end=2026-11-11",
+    "/api/metrics?start=2026-11-10", "/api/equity?start=2026-11-10&end=2026-11-11", "/api/stock?symbol=SPY",
 ]  # fmt: skip
 
 
@@ -335,6 +336,22 @@ def test_strategy_list_has_fixed_colour_slots(exp):
     assert [s["name"] for s in overview["strategies"]][:4] == ["buy_hold_spy", "equal_weight", "momentum", "llm_trader"]
 
 
+def test_stock_prices_and_trades(exp):
+    status, d = exp.get("/api/stock?symbol=SPY")
+    assert status == 200 and d["symbol"] == "SPY"
+    assert len(d["dates"]) == len(d["close"]) >= 60 and d["dates"] == sorted(d["dates"])
+    conn = sqlite3.connect(exp.db_path)
+    n = conn.execute("SELECT COUNT(*) FROM fills WHERE symbol = 'SPY'").fetchone()[0]
+    assert n > 0 and len(d["trades"]) == n
+    assert [t["trading_date"] for t in d["trades"]] == sorted((t["trading_date"] for t in d["trades"]), reverse=True)
+    assert {"strategy", "strategy_type", "side", "qty", "fill_price", "notional", "total_cost"} <= d["trades"][0].keys()
+    # a one-session range still gets 60 sessions of price, and only that session's trades
+    _, last = exp.get(f"/api/stock?symbol=SPY&start={PLAYED[-1].isoformat()}")
+    assert len(last["dates"]) >= 60 and {t["trading_date"] for t in last["trades"]} <= {PLAYED[-1].isoformat()}
+    assert exp.get("/api/stock?symbol=ZZZ")[0] == 404
+    assert exp.get("/api/stock")[0] == 400
+
+
 def test_strategy_detail(exp):
     status, d = exp.get("/api/strategy?name=momentum")
     assert status == 200 and d["type"] == "momentum" and d["as_of"] == PLAYED[-1].isoformat()
@@ -375,6 +392,7 @@ def test_decision_detail(exp):
     assert d["snapshot"]["trading_date"] == PLAYED[1].isoformat()
     assert [c["attempt"] for c in d["llm_calls"]] == [1, 2] and all(not c["valid"] for c in d["llm_calls"])
     assert "not valid JSON" in d["llm_calls"][0]["validation_error"]
+    assert d["llm_calls"][0]["thinking"] == "weighing AAA against BBB"
     assert "json_schema" not in d["llm_calls"][0]["request"] and d["json_schema"]["title"] == "trader_output"
     assert d["proposal"]["is_hold"] is True and all(c["trade"] == 0 for c in d["comparison"])
 

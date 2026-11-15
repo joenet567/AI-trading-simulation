@@ -186,11 +186,19 @@ def _run_job(args: argparse.Namespace, job_name: str) -> int:
 
 def cmd_scheduler(args: argparse.Namespace) -> int:
     """Run decide, settle and mark on New York time until interrupted."""
-    from .scheduler import job_times, run_forever
+    from .llm.providers import warm_up_local_models
+    from .scheduler import acquire_single_instance, job_times, lock_holder, run_forever
 
     from .config import Secrets
 
     runtime = _load(args)  # fail fast on a bad configuration
+    lock_path = runtime.db_path.with_name(runtime.db_path.name + ".scheduler.lock")
+    lock = acquire_single_instance(lock_path)  # held until this process exits
+    if lock is None:
+        message = f"another scheduler is already running ({lock_holder(lock_path)}); this one exits"
+        log.warning(message)
+        print(message, file=sys.stderr)
+        return 0
     _strategies(runtime)  # ...or on a prompt that does not match its lock
     for name in (Secrets.ALPACA_API_KEY, Secrets.ALPACA_SECRET_KEY):
         runtime.secrets.require(name)  # ...or on missing Alpaca keys
@@ -199,6 +207,9 @@ def cmd_scheduler(args: argparse.Namespace) -> int:
     def run_job(name: str) -> None:
         try:
             fresh = load_runtime(args.config, args.env_file)  # pick up config edits; re-check the paper-only guard
+            if name == "warmup":  # not a job_runs job: just load the local models
+                log.info("warm-up: %s", "; ".join(warm_up_local_models(fresh.settings)) or "no local models to warm")
+                return
             summary, new_errors = execute_job(fresh, name, utcnow())
             log.info("%s%s", summary, f" ({new_errors} error(s) logged)" if new_errors else "")
         except Exception as exc:  # a failing job must not stop the scheduler
@@ -207,7 +218,7 @@ def cmd_scheduler(args: argparse.Namespace) -> int:
             if notifier is not None:
                 notifier.alert(message)
 
-    times = job_times(runtime.settings.schedule)
+    times = {**job_times(runtime.settings.schedule), "warmup": runtime.settings.schedule.warmup_time}
     print("Scheduler running on America/New_York time: " + ", ".join(f"{name} {hhmm}" for name, hhmm in times.items()))
     print("Weekdays only; holidays are skipped by each job. Stop with Ctrl-C.")
     run_forever(runtime.settings.schedule, run_job, utcnow())

@@ -24,7 +24,7 @@ PROMPTS = Path(__file__).resolve().parents[1] / "prompts"
 DAY = date(2026, 11, 9)
 UNIVERSE = ["AAA", "BBB", "CCC", "SPY"]
 GOOD = json.dumps({"target_weights": {"AAA": 0.3, "SPY": 0.2}, "cash_weight": 0.5, "confidence": 0.6, "reasoning": "momentum in AAA"})
-BAD_SUM = json.dumps({"target_weights": {"AAA": 0.9, "SPY": 0.9}, "cash_weight": 0.5, "confidence": 0.6, "reasoning": "oops"})
+BAD_SUM = json.dumps({"target_weights": {"AAA": 1.0, "BBB": 1.0, "CCC": 1.0, "SPY": 1.0}, "cash_weight": 0.6, "confidence": 0.6, "reasoning": "oops"})
 SCORES = json.dumps({"scores": {
     "AAA": {"score": 0.8, "confidence": 0.5, "reason": "strong"},
     "BBB": {"score": -0.5, "confidence": 0.9, "reason": "weak"},
@@ -91,7 +91,7 @@ def test_invalid_reply_is_retried_once_with_the_validation_error():
     first, second = provider.calls
     assert second["system"] == first["system"]
     assert second["user"].startswith(first["user"])  # original message, then the correction request
-    assert "they sum to 2.3000" in second["user"]  # the validation error
+    assert "they sum to 4.6000" in second["user"]  # the validation error
     assert BAD_SUM in second["user"]  # the rejected reply
     assert "rejected" in second["user"]
 
