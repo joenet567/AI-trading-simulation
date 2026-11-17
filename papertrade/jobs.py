@@ -22,14 +22,14 @@ from datetime import date, datetime
 from typing import Any
 
 from . import ledger
-from .config import Settings
+from .config import Secrets, Settings, WebSearchNotLive
+from .data.extras import build_extras, refresh_extras
 from .data.ingest import ingest_minute_bars, refresh_market_data
 from .data.market_calendar import Session, get_session
 from .data.source import MarketDataSource
 from .db import transaction
 from .features import (
     LastDecision,
-    TickerFeatures,
     build_market_block,
     build_snapshot,
     data_cutoff_for,
@@ -67,6 +67,9 @@ class Context:
     alert: Callable[[str], None] = _no_alert
     send_report: Callable[[str], bool] | None = None
     mirror: Any = None
+    # For the optional data modules (None in tests and until a module needs them).
+    secrets: Secrets | None = None
+    http: Any = None  # a papertrade.data.http.CachedHttp
 
 
 @dataclass
@@ -128,6 +131,9 @@ def _refresh(ctx: Context, job: str, trading_date: date, now: datetime) -> None:
         refresh_market_data(ctx.conn, ctx.source, ctx.settings, now)
     except Exception as exc:
         record_error(ctx, job, "data_refresh_failed", str(exc), trading_date=trading_date, exc=exc, now=now)
+    # Best effort: never records an error or stops the job; a missing section shows up as unavailable.
+    sections = {name for strategy in ctx.strategies for name in strategy.flags.extras_sections()}
+    refresh_extras(ctx.conn, ctx.settings, sections, ctx.secrets, ctx.http, now, job)
 
 
 def load_last_decision(conn: sqlite3.Connection, strategy: str, before: date) -> LastDecision | None:
@@ -163,7 +169,7 @@ def _decide_one(
     trading_date: date,
     now: datetime,
     session: Session,
-    blocks: dict[tuple[str, bool], dict[str, TickerFeatures]],
+    blocks: dict[tuple[Any, ...], Any],
 ) -> RiskDecision:
     conn, settings = ctx.conn, ctx.settings
     ledger.ensure_account(conn, strategy.name, settings.experiment.initial_cash, trading_date, now)
@@ -192,6 +198,13 @@ def _decide_one(
     key = (iso(cutoff), strategy.flags.include_news)
     if key not in blocks:
         blocks[key] = build_market_block(conn, settings.data_symbols, cutoff, settings.features, strategy.flags.include_news)
+    # Likewise the optional sections: shared by strategies with the same cutoff, news flag and sections.
+    sections = strategy.flags.extras_sections()
+    extras_key = ("extras", key, sections)
+    if extras_key not in blocks:
+        blocks[extras_key] = build_extras(
+            conn, settings, strategy.flags, cutoff, settings.data_symbols, blocks[key], ctx.secrets, ctx.http
+        )
     snapshot = build_snapshot(
         conn,
         settings,
@@ -202,6 +215,7 @@ def _decide_one(
         risk=strategy.risk,
         last_decision=load_last_decision(conn, strategy.name, trading_date),
         market_block=blocks[key],
+        extras=blocks[extras_key],
     )
 
     status, trace = "ok", None
@@ -209,8 +223,13 @@ def _decide_one(
         status, proposal = "halted", Proposal.all_cash(note="halted by the kill switch")
     else:
         try:
+            research = getattr(strategy, "research", None)  # LLM strategies with enable_web_search
+            if research is not None:
+                research.bind(conn, settings, ctx.secrets, ctx.http)
             proposal = strategy.decide(snapshot)
             validate_proposal(proposal, settings.universe)
+        except WebSearchNotLive:
+            raise  # search in a dry run is a hard error, not a hold
         except (ProposalError, ValueError) as exc:
             status, proposal = "hold_invalid_output", Proposal.hold(snapshot.portfolio, note=f"invalid proposal: {exc}"[:500])
             record_error(ctx, "decide", "invalid_proposal", str(exc), strategy=strategy.name, trading_date=trading_date, exc=exc, now=now)
@@ -271,6 +290,14 @@ def _decide_one(
             [(decision_id, strategy.name, trading_date.isoformat(), o.symbol, o.side, o.qty, o.ref_price, o.notional,
               o.target_weight, eligible_at, iso(now), iso(now)) for o in orders],
         )  # fmt: skip
+        if trace is not None and trace.searches:
+            conn.executemany(
+                "INSERT INTO searches (decision_id, strategy, trading_date, kind, query, request, response, results, status, error, "
+                "tokens_in, tokens_out, cost_usd, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [(decision_id, strategy.name, trading_date.isoformat(), s.kind, s.query, dump_json(s.request), s.response,
+                  dump_json(s.results), s.status, s.error, s.tokens_in, s.tokens_out, s.cost_usd, s.created_at)
+                 for s in trace.searches],
+            )  # fmt: skip
         if decision.halt:
             reason = f"drawdown {state.drawdown:.2%} reached the {strategy.risk.kill_switch_drawdown:.0%} limit on {trading_date}"
             ledger.halt_account(conn, strategy.name, reason, now)
@@ -299,7 +326,7 @@ def run_decide(ctx: Context, now: datetime, trading_date: date | None = None) ->
         return _finish(ctx, JobResult("decide", day, "skipped", "session already closed"), now, now)
 
     counts = {"decided": 0, "already_decided": 0, "failed": 0, "orders": 0, "altered_by_risk": 0}
-    blocks: dict[tuple[str, bool], dict[str, TickerFeatures]] = {}
+    blocks: dict[tuple[Any, ...], Any] = {}
     for strategy in ctx.strategies:
         done = ctx.conn.execute(
             "SELECT 1 FROM decisions WHERE strategy = ? AND trading_date = ?", (strategy.name, day.isoformat())
@@ -309,6 +336,8 @@ def run_decide(ctx: Context, now: datetime, trading_date: date | None = None) ->
             continue
         try:
             decision = _decide_one(ctx, strategy, day, now, session, blocks)
+        except WebSearchNotLive:
+            raise  # the one error that stops the whole job: search must never run in a dry run
         except Exception as exc:  # one strategy failing must not stop the others
             counts["failed"] += 1
             record_error(ctx, "decide", "decide_failed", str(exc), strategy=strategy.name, trading_date=day, exc=exc, now=now)

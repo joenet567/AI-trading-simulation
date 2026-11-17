@@ -21,6 +21,8 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
+options = ["yfinance"]   # chains for the options_sentiment section
+articles = ["trafilatura"]   # boilerplate removal for fetched article pages (optional: a plain tag stripper is the fallback)
 
 [project.scripts]
 papertrade = "papertrade.cli:main"

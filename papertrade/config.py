@@ -6,20 +6,33 @@ obtain a usable configuration object without passing it.
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
+from datetime import date as Date
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
 import yaml
 from dotenv import dotenv_values
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    ValidationError,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
 from .redact import register_secrets
 from .timeutil import parse_hhmm
+
+log = logging.getLogger(__name__)
 
 PAPER_HOST = "paper-api.alpaca.markets"
 PAPER_URL = f"https://{PAPER_HOST}"
@@ -45,6 +58,12 @@ class ConfigError(Exception):
 
 class LiveTradingRefused(ConfigError):
     """Something points at a non-paper Alpaca endpoint; the app must not start."""
+
+
+class WebSearchNotLive(ConfigError):
+    """Web search was asked for in a dry run or backtest. Search returns today's web, which is
+    post-decision information for a past date, so this is a hard error that is never swallowed
+    (not a hold, not an 'unavailable' section). ConfigError so the CLI prints it and exits 2."""
 
 
 # --------------------------------------------------------------------------- models
@@ -133,11 +152,43 @@ class CostConfig(_Model):
         return self.half_spread_bps + self.slippage_bps
 
 
+# Optional data modules: flag name -> section name in ``Snapshot.extras``. The order is the
+# default section priority (highest first); see ``ExtrasConfig.token_caps``.
+EXTRAS_FLAGS = {
+    "include_fundamentals": "fundamentals",
+    "include_calendar": "calendar",
+    "include_macro": "macro",
+    "include_options_sentiment": "options_sentiment",
+    "include_article_text": "article_text",
+    "enable_web_search": "web_search",
+}
+
+
 class SnapshotFlags(_Model):
     """Ablation switches. They are part of the snapshot, so they are hashed and logged."""
 
     include_news: bool = True
     data_delay_days: int = Field(0, ge=0)
+    # Optional data modules, all off by default. A flag that is False is left out of the
+    # serialized form, so snapshots (and hashes) made before these existed stay identical.
+    include_fundamentals: bool = False
+    include_calendar: bool = False
+    include_macro: bool = False
+    include_options_sentiment: bool = False
+    include_article_text: bool = False
+    enable_web_search: bool = False
+
+    @model_serializer(mode="wrap")
+    def _omit_extras_flags_that_are_off(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data = handler(self)
+        for flag in EXTRAS_FLAGS:
+            if not data.get(flag):
+                data.pop(flag, None)
+        return data
+
+    def extras_sections(self) -> tuple[str, ...]:
+        """Names of the optional sections switched on, in default priority order."""
+        return tuple(section for flag, section in EXTRAS_FLAGS.items() if getattr(self, flag))
 
 
 class BuyHoldParams(_Model):
@@ -326,6 +377,160 @@ class MirrorConfig(_Model):
     strategy: str | None = None  # a strategy instance name, e.g. llm_trader_local or random_s0
 
 
+SEC_UA_PLACEHOLDER = "papertrade-research contact@example.com"
+# Rough tokens used by the base snapshot plus the prompt text, on top of the extras.
+BASE_PROMPT_TOKENS = 3000
+DEFAULT_TOKEN_CAPS = {
+    "fundamentals": 1200, "calendar": 600, "macro": 600,
+    "options_sentiment": 800, "article_text": 2500, "web_search": 1500,
+}  # fmt: skip
+
+
+class MacroConfig(_Model):
+    """FRED series for the macro section, in priority order (highest first)."""
+
+    series: list[str] = Field(default_factory=lambda: [
+        "DFF", "DGS10", "DGS2", "VIXCLS", "BAMLH0A0HYM2", "CPIAUCSL", "UNRATE", "DFII10", "T5YIE",
+    ])  # fmt: skip
+    # Daily market series (FRED publishes day D's value on the next business morning).
+    daily_lag_days: int = Field(1, ge=0)
+    # Revised monthly series: used only when ALFRED has no vintage dates for them. A value is
+    # taken as known this many days after the observation date (a month's first day), so it is
+    # deliberately later than the real release. Series listed here are fetched as initial releases.
+    publication_lag_days: dict[str, int] = Field(default_factory=lambda: {"CPIAUCSL": 45, "UNRATE": 40})
+
+    @field_validator("series")
+    @classmethod
+    def _series(cls, value: list[str]) -> list[str]:
+        if len(set(value)) != len(value) or not all(re.fullmatch(r"[A-Z0-9_]{1,40}", s) for s in value):
+            raise ValueError("macro.series: distinct FRED series ids like DGS10")
+        return value
+
+
+class MarketEvent(_Model):
+    event: Literal["FOMC", "CPI", "NFP", "GDP", "PCE"]
+    date: Date
+
+
+class CalendarConfig(_Model):
+    """The calendar section: earnings dates and the market-wide events of the next days."""
+
+    source: Literal["finnhub"] = "finnhub"  # earnings dates (FINNHUB_API_KEY in .env); the extension point
+    earnings_window_days: int = Field(7, ge=1)  # earnings_within_n_days is true up to this many days ahead
+    market_events: Literal["fred", "static"] = "static"  # where CPI/NFP/GDP/PCE dates come from; FOMC is always static
+    market_window_days: int = Field(7, ge=1)
+    # Scheduled macro dates are known this many days before they happen (agencies publish months ahead).
+    schedule_lead_days: int = Field(30, ge=0)
+    refresh_hours: int = Field(24, ge=1)  # live decide re-downloads at most this often
+    # TODO: add the 2027 FOMC dates and the 2026/2027 CPI, NFP, GDP and PCE dates from the agencies'
+    # published calendars; none is guessed here. 2026-12-09 is the second day of the Dec 8-9 FOMC meeting.
+    static_events: list[MarketEvent] = Field(default_factory=lambda: [MarketEvent(event="FOMC", date=Date(2026, 12, 9))])
+
+
+class OptionsConfig(_Model):
+    """The options and sentiment section (chains come from yfinance: ``pip install -e .[options]``)."""
+
+    min_dte: int = Field(7, ge=0)  # the nearest expiry at least this far out (avoids expiry-day noise)
+    max_dte: int = Field(45, ge=1)  # put/call ratios use the expiries within this many days
+    risk_free_rate: float = 0.0  # for the Black-Scholes delta behind the 25-delta skew
+    history_days: int = Field(252, ge=1)  # stored daily ATM IV values behind the IV percentile
+    min_history_days: int = Field(60, ge=1)  # the percentile stays null until this many days are stored
+    # Decision: the chain is captured by the mark job (16:15, post-close), so decide on day D reads the chain of
+    # D-1. Measured in New York calendar days: 3 lets a Monday decide use Friday's close; a holiday weekend (4 days)
+    # can still go stale, and then the fields read unavailable.
+    max_age_days: int = Field(3, ge=0)
+    calls_per_second: float = Field(1.0, gt=0)  # yfinance rate limit
+
+
+class ArticleTextConfig(_Model):
+    """The article-text section: full text of the newest articles per ticker (Alpaca content, else the page)."""
+
+    top_k: int = Field(3, ge=1)  # articles per ticker
+    max_chars: int = Field(1500, ge=100)  # per article, after cleaning
+    lookback_hours: int = Field(72, ge=1)
+    user_agent: str = SEC_UA_PLACEHOLDER  # sent when fetching pages and robots.txt: put your own contact
+    fetch_timeout_seconds: float = Field(10.0, gt=0)
+    max_fetch_bytes: int = Field(2_000_000, ge=1000)
+    calls_per_second: float = Field(1.0, gt=0)  # page fetches; robots.txt too
+    respect_robots: bool = True
+    # Optional cached summary instead of the truncated body: a provider from ``providers`` and a model.
+    summarizer_provider: str | None = None
+    summarizer_model: str | None = None
+    summary_max_chars: int = Field(600, ge=50)
+
+    @model_validator(mode="after")
+    def _summarizer(self) -> ArticleTextConfig:
+        if self.summarizer_provider and not self.summarizer_model:
+            raise ValueError("article_text.summarizer_provider needs summarizer_model")
+        return self
+
+
+class WebSearchConfig(_Model):
+    """Web search (flag ``enable_web_search``): the model proposes queries, code runs them within hard limits.
+
+    Every limit is enforced in code. Live only: a dry run with the flag on is refused."""
+
+    provider: Literal["tavily", "brave"] = "tavily"  # TAVILY_API_KEY / BRAVE_API_KEY in .env
+    research_prompt: str = "research_v1"  # prompts/<research_prompt>.md, locked like the decision prompts
+    max_queries: int = Field(3, ge=1)  # a longer plan is cut to its first max_queries
+    results_per_query: int = Field(3, ge=1)
+    max_chars_per_result: int = Field(1200, ge=100)
+    max_chars_total: int = Field(6000, ge=100)  # all results together, before the section token cap
+    min_content_chars: int = Field(200, ge=0)  # shorter provider text: the page itself is fetched
+    daily_budget_usd: float = Field(1.0, ge=0)  # searches + research calls, all strategies, per New York date
+    cost_per_query_usd: float = Field(0.008, ge=0)
+    timeout_seconds: float = Field(15.0, gt=0)
+
+    @field_validator("research_prompt")
+    @classmethod
+    def _prompt(cls, value: str) -> str:
+        if not _PROMPT_RE.match(value):
+            raise ValueError("research_prompt must be a versioned name like 'research_v1'")
+        return value
+
+
+class ExtrasConfig(_Model):
+    """Settings for the optional snapshot sections (see ``SnapshotFlags``).
+
+    Every read these modules make uses the snapshot's ``data_cutoff`` (which already
+    includes ``data_delay_days``), never the decision time.
+    """
+
+    # SEC EDGAR requires a descriptive User-Agent with a contact address. Put your own here.
+    sec_user_agent: str = SEC_UA_PLACEHOLDER
+    # Symbols that are funds, not companies (no fundamentals, different options handling).
+    etf_symbols: list[str] = Field(default_factory=lambda: ["SPY", "QQQ", "IWM", "TLT", "GLD"])
+    # Token cap per section. The key order is the section priority, highest first: when the
+    # total is over ``max_total_tokens``, the last sections lose items first.
+    token_caps: dict[str, int] = Field(default_factory=lambda: dict(DEFAULT_TOKEN_CAPS))
+    max_total_tokens: int = Field(7000, ge=100)
+    fundamentals_refresh_hours: int = Field(24, ge=1)  # live decide re-downloads SEC facts at most this often
+    macro: MacroConfig = MacroConfig()
+    calendar: CalendarConfig = CalendarConfig()
+    options: OptionsConfig = OptionsConfig()
+    article_text: ArticleTextConfig = ArticleTextConfig()
+    web_search: WebSearchConfig = WebSearchConfig()
+
+    @field_validator("etf_symbols")
+    @classmethod
+    def _etfs(cls, value: list[str]) -> list[str]:
+        symbols = [str(s).strip().upper() for s in value]
+        for symbol in symbols:
+            if not _SYMBOL_RE.match(symbol):
+                raise ValueError(f"invalid ticker symbol: {symbol!r}")
+        return symbols
+
+    @field_validator("token_caps")
+    @classmethod
+    def _caps(cls, value: dict[str, int]) -> dict[str, int]:
+        sections = set(EXTRAS_FLAGS.values())
+        unknown = sorted(set(value) - sections)
+        if unknown or any(cap < 0 for cap in value.values()):
+            raise ValueError(f"token_caps: unknown sections {unknown} or negative caps; sections are {sorted(sections)}")
+        # Sections left out keep their default cap and go after the listed ones.
+        return {**value, **{s: c for s, c in DEFAULT_TOKEN_CAPS.items() if s not in value}}
+
+
 class Settings(_Model):
     experiment: ExperimentConfig = ExperimentConfig()
     universe: list[str] = Field(default_factory=lambda: list(DEFAULT_UNIVERSE))
@@ -340,6 +545,7 @@ class Settings(_Model):
     strategies: list[StrategyConfig] = Field(default_factory=default_strategies)
     reporting: ReportingConfig = ReportingConfig()
     mirror: MirrorConfig = MirrorConfig()
+    extras: ExtrasConfig = ExtrasConfig()
 
     @field_validator("universe")
     @classmethod
@@ -386,6 +592,21 @@ class Settings(_Model):
                 raise ValueError(f"strategy {strategy.name}: top_n exceeds the universe size")
             if strategy.is_llm and strategy.provider not in self.providers:
                 raise ValueError(f"strategy {strategy.name}: unknown provider {strategy.provider!r}")
+            if strategy.is_llm and strategy.flags.extras_sections():
+                # num_ctx is only sent to Ollama; other providers manage their own context.
+                provider = self.providers[strategy.provider or ""]
+                needed = self.extras.max_total_tokens + BASE_PROMPT_TOKENS
+                if provider.type == "ollama" and needed >= provider.num_ctx:
+                    raise ValueError(
+                        f"strategy {strategy.name}: extras.max_total_tokens + {BASE_PROMPT_TOKENS} (base snapshot "
+                        f"and prompt) = {needed} must be below provider {strategy.provider!r} num_ctx={provider.num_ctx}"
+                    )
+            if strategy.flags.include_fundamentals and self.extras.sec_user_agent == SEC_UA_PLACEHOLDER:
+                log.warning("strategy %s uses fundamentals but extras.sec_user_agent is still the placeholder; "
+                            "SEC may block requests: put your own contact in config.yaml", strategy.name)
+        summarizer = self.extras.article_text.summarizer_provider
+        if summarizer and summarizer not in self.providers:
+            raise ValueError(f"extras.article_text.summarizer_provider: unknown provider {summarizer!r}")
         for name in self.providers:
             if not _NAME_RE.match(name):
                 raise ValueError(f"invalid provider name {name!r}")
@@ -415,6 +636,10 @@ class Secrets:
     ALPACA_API_KEY = "ALPACA_API_KEY"
     ALPACA_SECRET_KEY = "ALPACA_SECRET_KEY"
     DISCORD_WEBHOOK_URL = "DISCORD_WEBHOOK_URL"
+    FRED_API_KEY = "FRED_API_KEY"
+    FINNHUB_API_KEY = "FINNHUB_API_KEY"
+    TAVILY_API_KEY = "TAVILY_API_KEY"
+    BRAVE_API_KEY = "BRAVE_API_KEY"
 
     def __init__(self, values: Mapping[str, str | None] | None = None) -> None:
         self._values = {k: v.strip() for k, v in (values or {}).items() if v and v.strip()}

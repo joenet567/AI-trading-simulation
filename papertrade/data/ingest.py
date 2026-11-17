@@ -12,16 +12,19 @@ Every function is idempotent: running it again with the same inputs changes noth
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import sqlite3
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from ..config import Settings
 from ..db import placeholders, transaction
 from ..timeutil import iso, ny_date, ny_datetime, to_utc
 from .source import BarRecord, MarketDataSource
+from .untrusted import strip_html
 
 log = logging.getLogger(__name__)
 
@@ -140,6 +143,37 @@ def ingest_minute_bars(
     return len(rows)
 
 
+ARTICLE_MAX_CHARS = 20_000  # stored per article; the snapshot shows far less
+
+
+def canonical_url(url: str) -> str:
+    """Lowercase host, no fragment, no ``utm_*`` parameters: syndicated copies compare equal."""
+    try:
+        parts = urlsplit(url.strip())
+    except ValueError:
+        return url.strip()
+    query = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if not k.lower().startswith("utm_")]
+    return urlunsplit((parts.scheme.lower(), parts.netloc.lower(), parts.path, urlencode(query), ""))
+
+
+def url_hash(url: str) -> str:
+    return hashlib.sha256(canonical_url(url).encode("utf-8")).hexdigest()
+
+
+def store_article(
+    conn: sqlite3.Connection, url: str, news_id: int | None, source: str | None, title: str,
+    created_at: str, updated_at: str, text: str, text_source: str, now: datetime,
+) -> bool:  # fmt: skip
+    """First seen wins per URL hash. ``available_at`` is the article's own created/updated time, never ``now``."""
+    cursor = conn.execute(
+        "INSERT OR IGNORE INTO article_texts (url_hash, url, news_id, source, title, created_at, updated_at, text, "
+        "text_source, fetched_at, available_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (url_hash(url), url, news_id, source, title, created_at, updated_at, text[:ARTICLE_MAX_CHARS], text_source,
+         iso(now), max(created_at, updated_at)),
+    )  # fmt: skip
+    return bool(cursor.rowcount)
+
+
 def ingest_news(
     conn: sqlite3.Connection,
     source: MarketDataSource,
@@ -148,12 +182,15 @@ def ingest_news(
     end: datetime,
     limit: int,
     now: datetime,
+    include_content: bool = False,
 ) -> int:
-    """Store news for ``symbols``. Returns the number of newly stored articles."""
+    """Store news for ``symbols``. Returns the number of newly stored articles.
+
+    ``include_content`` asks the source for full articles and keeps their text in ``article_texts``."""
     tracked = set(symbols)
     new = 0
     with transaction(conn):
-        for item in source.get_news(symbols, start, end, limit):
+        for item in source.get_news(symbols, start, end, limit, **({"include_content": True} if include_content else {})):
             if to_utc(item.created_at) > to_utc(now):
                 continue
             cursor = conn.execute(
@@ -166,6 +203,11 @@ def ingest_news(
                 ),  # fmt: skip
             )
             new += cursor.rowcount
+            if include_content and item.url and item.content.strip():
+                store_article(
+                    conn, item.url, item.id, item.source, item.headline, iso(item.created_at),
+                    iso(max(item.updated_at, item.created_at)), strip_html(item.content), "alpaca", now,
+                )  # fmt: skip
             conn.executemany(
                 "INSERT OR IGNORE INTO news_symbols (news_id, symbol) VALUES (?, ?)",
                 [(item.id, symbol) for symbol in item.symbols if symbol in tracked],
@@ -222,6 +264,7 @@ def refresh_market_data(
             conn, source, symbols,
             now - timedelta(hours=settings.data.news_backfill_hours), now,
             settings.data.news_max_items, now,
+            include_content=any(s.enabled and s.flags.include_article_text for s in settings.strategies),
         )  # fmt: skip
     summary.corporate_actions = ingest_corporate_actions(
         conn, source, symbols, today - timedelta(days=35), today + timedelta(days=7), now

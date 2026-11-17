@@ -9,6 +9,10 @@ with the stored account state.
   order, which re-checks prompt rendering, validation, the score-to-weight mapping and the
   risk engine without calling a model. With a live provider the model is asked again, and
   its new answer is shown next to the stored one (it is not expected to match).
+* Web search is never run again. A decision made with ``enable_web_search`` is replayed from
+  its ``searches`` rows: the research plan is played back from the stored reply (also with a live
+  provider, which is then asked only the decision, with the stored research text in its prompt) and
+  the results come from the stored rows; a query that was not stored is a loud error.
 """
 
 from __future__ import annotations
@@ -123,8 +127,12 @@ def replay_decision(
     if "llm" in description:
         calls = conn.execute("SELECT * FROM llm_calls WHERE decision_id = ? ORDER BY attempt", (decision_id,)).fetchall()
         stand_in = StoredReplies(description["llm"], calls)
+        searches = conn.execute("SELECT * FROM searches WHERE decision_id = ? ORDER BY id", (decision_id,)).fetchall()
+        plan_calls = [{**dict(s), "latency_ms": None} for s in searches if s["kind"] == "plan" and s["request"] != "{}"]
+        plan_stand_in = StoredReplies(description["llm"], plan_calls)  # {} = no model call was made (search was skipped)
         strategy = strategy_from_description(
-            row["strategy"], description, provider=live_provider or stand_in, prompts_dir=prompts_dir
+            row["strategy"], description, provider=live_provider or stand_in, prompts_dir=prompts_dir,
+            search_rows=searches, plan_provider=plan_stand_in,
         )
     else:
         strategy = strategy_from_description(row["strategy"], description)
@@ -135,7 +143,9 @@ def replay_decision(
         proposal = strategy.decide(snapshot)
         trace = strategy.pop_trace()
         if stand_in is not None and live_provider is None:
-            prompts_match = stand_in.requests == [json.loads(call["request"]) for call in calls]
+            prompts_match = stand_in.requests == [json.loads(call["request"]) for call in calls] and (
+                plan_stand_in.requests == [json.loads(call["request"]) for call in plan_calls]
+            )  # the research request and the decision prompt that carries the research text
         if live_provider is not None and trace is not None and trace.attempts:
             live_reply = trace.attempts[-1].response or trace.attempts[-1].error
 

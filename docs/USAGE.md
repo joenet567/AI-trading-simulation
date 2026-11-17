@@ -41,7 +41,7 @@ live Alpaca endpoint, and it has no code that can place a live order.
 - **For local models: [Ollama](https://ollama.com)** on the same machine or one it can reach.
   Structured output needs Ollama 0.5 or newer. Model size is up to you. A prompt is roughly
   2,000 tokens without news and up to about 6,000 with a full set of headlines, so the model
-  needs at least an 8k context (the harness asks Ollama for 16k).
+  needs at least an 8k context (the shipped config asks Ollama for 32k).
 - **For cloud models: an API key** for any service with an OpenAI-compatible chat API.
 - **Optional: a Discord server** where you can create a webhook, for the daily report and alerts.
 
@@ -192,6 +192,56 @@ finer comparison at no cost beyond a few seconds per day. Decide this before you
 Each LLM decision costs one call (two if the reply is invalid). Per strategy that is roughly
 2,000 to 6,000 input tokens and a few hundred output tokens per trading day, or about 60 calls
 over a 12-week run.
+
+### Optional data modules
+
+Six optional modules add fundamentals, earnings and event dates, macro data, options sentiment, full
+article text and web search results to what a model sees. They are off by default, were tested
+offline only, and are described in the README under "Extra data modules".
+
+**Keys.** Put what you need in `.env` (a missing key disables just that module with one logged warning):
+
+```ini
+FRED_API_KEY=...      # macro, VIX fields of options_sentiment, FRED event dates (free: fred.stlouisfed.org)
+FINNHUB_API_KEY=...   # earnings calendar (free: finnhub.io)
+TAVILY_API_KEY=...    # web search; or BRAVE_API_KEY with extras.web_search.provider: brave
+```
+
+In `config.yaml` set `extras.sec_user_agent` (and `extras.article_text.user_agent`) to a real contact,
+for example `"yourname you@example.com"`; SEC requires it. For option chains and article text extraction run
+`pip install -e ".[options,articles]"`.
+
+**Flags.** Switch the modules on per strategy, on the v2 prompts (they describe the extra data):
+
+```yaml
+strategies:
+  - name: llm_trader_extras
+    type: llm_trader
+    provider: ollama_local
+    model: <model>
+    prompt: trader_v2
+    flags:
+      include_fundamentals: true
+      include_calendar: true
+      include_macro: true
+      include_options_sentiment: true
+      include_article_text: true
+      enable_web_search: true        # live only: dry-run refuses to start while this is on
+```
+
+**First days.**
+
+1. Run `python -m papertrade check`. It lists the keys it found and warns if a web search key is missing.
+2. Run one live `python -m papertrade decide` and read the log: look for the `extras tokens (est.)` line (tokens per
+   section, and what was dropped to fit) and for any `... is disabled` or `unavailable` warnings.
+3. Open that decision in the dashboard and read the `extras` of its snapshot: a section that says `unavailable` tells you why.
+4. Options history builds forward from the first `mark`: the IV percentile stays `null` for 60 days.
+
+**Fair ablation.** Keep a strategy on `trader_v1` with no extras flags next to the v2 ones, and
+change one thing at a time (a flag, or the prompt), so you can tell what helped.
+
+**Dry runs.** Live-only fields are reported as unavailable, not guessed: option-chain fields, scheduled
+next-earnings dates and fetched article pages. A dry run with `enable_web_search` on does not start.
 
 ## 6. Check the setup
 

@@ -12,7 +12,10 @@ from collections.abc import Callable
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from .config import Settings
+import httpx
+
+from .config import Secrets, Settings, WebSearchNotLive
+from .data.http import default_http
 from .data.ingest import sync_calendar
 from .data.market_calendar import Session
 from .data.source import MarketDataSource
@@ -41,15 +44,26 @@ def run_dry_run(
     *,
     strategies: list[Strategy] | None = None,
     out: Callable[[str], None] = print,
+    secrets: Secrets | None = None,
+    transport: httpx.BaseTransport | None = None,
 ) -> list[JobResult]:
     """Run decide/settle/mark for the last ``days`` completed sessions before ``now``."""
     if days < 1:
         raise ValueError("days must be at least 1")
+    strategies = strategies if strategies is not None else build_strategies(settings)
+    searching = [s.name for s in strategies if s.flags.enable_web_search]
+    if searching:  # before anything is deleted, printed or opened
+        raise WebSearchNotLive(
+            f"the dry run refuses to start: {', '.join(searching)} has enable_web_search on. Web search returns today's "
+            "web, which is post-decision information for a past date; turn the flag off for dry runs "
+            "(or use --baselines-only to leave the LLM strategies out)."
+        )
     for suffix in ("", "-wal", "-shm"):
         Path(str(db_path) + suffix).unlink(missing_ok=True)
 
     out(BANNER)
     conn = open_db(db_path)
+    http = default_http(conn, transport)
     try:
         conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('mode', 'dry_run')")
         conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('dry_run_started_at', ?)", (iso(now),))
@@ -62,7 +76,11 @@ def run_dry_run(
         if not sessions:
             raise RuntimeError("the calendar has no completed sessions to replay")
 
-        ctx = Context(settings, conn, source, strategies if strategies is not None else build_strategies(settings))
+        ctx = Context(
+            settings, conn, source, strategies, secrets=secrets, http=http,
+        )
+        if any(s.flags.include_options_sentiment for s in ctx.strategies):
+            out("options/sentiment: chain-derived fields are live-only and unavailable in dry-run")
         results: list[JobResult] = []
         schedule = settings.schedule
         for day in sessions:
@@ -86,6 +104,7 @@ def run_dry_run(
         out(BANNER)
         return results
     finally:
+        http.client.close()
         conn.close()
 
 

@@ -223,15 +223,15 @@ def test_a_changed_prompt_refuses_to_run(llm_project, capsys, command):
 
 def test_lock_prompts_command(llm_project, capsys):
     assert run(llm_project, "lock-prompts") == 0
-    assert "0 added, 2 already locked" in capsys.readouterr().out
+    assert "0 added, 5 already locked" in capsys.readouterr().out
 
     v1 = (llm_project / "prompts" / "trader_v1.md").read_text(encoding="utf-8")
-    (llm_project / "prompts" / "trader_v2.md").write_text(v1 + "\nExtra context.\n", encoding="utf-8")
-    (llm_project / "config.yaml").write_text(LLM_CONFIG.replace("prompt: trader_v1", "prompt: trader_v2"), encoding="utf-8")
+    (llm_project / "prompts" / "trader_v9.md").write_text(v1 + "\nExtra context.\n", encoding="utf-8")
+    (llm_project / "config.yaml").write_text(LLM_CONFIG.replace("prompt: trader_v1", "prompt: trader_v9"), encoding="utf-8")
     assert run(llm_project, "check") == 2  # a new version must be locked before it can run
     assert "lock-prompts" in capsys.readouterr().err
     assert run(llm_project, "lock-prompts") == 0
-    assert "locked   trader_v2" in capsys.readouterr().out
+    assert "locked   trader_v9" in capsys.readouterr().out
     assert run(llm_project, "check") == 0
 
 

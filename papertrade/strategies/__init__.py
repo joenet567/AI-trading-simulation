@@ -56,7 +56,15 @@ def _llm_instance(
         config.model, config.temperature, config.max_tokens, http_client,
     )  # fmt: skip
     prompt = load_prompt(prompts_dir, config.prompt)  # refuses a prompt that changed under its version name
-    return _llm_class(config.type)(config.name, config.flags, risk, config.typed_params(), provider=provider, prompt=prompt)
+    research = None
+    if config.flags.enable_web_search:
+        from ..research import ResearchStep
+
+        cfg = settings.extras.web_search
+        research = ResearchStep(load_prompt(prompts_dir, cfg.research_prompt), cfg, settings.extras.token_caps["web_search"])
+    return _llm_class(config.type)(
+        config.name, config.flags, risk, config.typed_params(), provider=provider, prompt=prompt, research=research
+    )
 
 
 def build_strategies(
@@ -96,12 +104,16 @@ def strategy_from_description(
     *,
     provider: Any = None,
     prompts_dir: Path | None = None,
+    search_rows: list[Any] | None = None,
+    plan_provider: Any = None,
 ) -> Strategy:
     """Rebuild a strategy from ``Strategy.describe()`` as stored with a decision (for replay).
 
     An LLM strategy needs a ``provider`` to answer its calls (replay passes one that plays
     back the stored replies) and the prompts directory; its prompt must still hash to the
-    value stored with the decision.
+    value stored with the decision. A decision made with web search is rebuilt with the ``searches`` rows
+    stored for it (``search_rows``) and a ``plan_provider`` that plays back the stored research plan: it
+    can never search.
     """
     kind = description["type"]
     flags = SnapshotFlags.model_validate(description["flags"])
@@ -120,7 +132,19 @@ def strategy_from_description(
         if prompt.sha256 != llm["prompt_hash"]:
             raise PromptError(f"prompt {llm['prompt']} no longer matches the hash stored with this decision")
         params = STRATEGY_PARAMS[kind].model_validate(description["params"])
-        return _llm_class(kind)(name, flags, risk, params, provider=provider, prompt=prompt)
+        research = None
+        if "research" in llm:
+            from ..config import WebSearchConfig
+            from ..research import ResearchStep
+
+            stored = llm["research"]
+            research_prompt = load_prompt(prompts_dir, stored["prompt"])
+            if research_prompt.sha256 != stored["prompt_hash"]:
+                raise PromptError(f"prompt {stored['prompt']} no longer matches the hash stored with this decision")
+            research = ResearchStep.for_replay(
+                research_prompt, WebSearchConfig.model_validate(stored["config"]), stored["token_cap"], search_rows or [], plan_provider
+            )
+        return _llm_class(kind)(name, flags, risk, params, provider=provider, prompt=prompt, research=research)
     raise ValueError(f"cannot rebuild a strategy of type {kind!r}")
 
 

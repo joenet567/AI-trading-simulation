@@ -128,7 +128,7 @@ providers:
     type: ollama
     base_url: http://localhost:11434
     timeout_seconds: 1200           # the 9B model runs ~16 tokens/s, so a 12000-token reply can take ~13 minutes
-    num_ctx: 24576                  # room for a ~7.5k-token prompt plus a 14000-token reply
+    num_ctx: 32768                  # room for a prompt of up to ~17k tokens with every optional section full, plus a 14000-token reply
 
   openai:                           # any OpenAI-compatible API: base_url + api key + model
     type: openai_compatible
@@ -143,6 +143,70 @@ reporting:
   risk_free_rate: 0.0               # annual, for the Sharpe ratio
   discord_daily_report: true        # needs DISCORD_WEBHOOK_URL in .env
   discord_error_alerts: true
+
+# Optional snapshot sections (switch them on per strategy with flags: include_fundamentals,
+# include_calendar, include_macro, include_options_sentiment, include_article_text,
+# enable_web_search). All off by default; with all off nothing below is used. Use the v2 prompts
+# (prompt: trader_v2 / analyst_v2) with these flags: they describe the extra data. Tested offline only.
+extras:
+  sec_user_agent: "papertrade-research contact@example.com"   # SEC requires a real contact: replace before using fundamentals
+  etf_symbols: [SPY, QQQ, IWM, TLT, GLD]                      # the funds in the universe above
+  token_caps:                       # estimated tokens per section; the order is the priority, highest first
+    fundamentals: 1200
+    calendar: 600
+    macro: 600
+    options_sentiment: 800
+    article_text: 2500
+    web_search: 1500
+  max_total_tokens: 7000            # all sections together; max_total_tokens + 3000 must be below num_ctx
+  fundamentals_refresh_hours: 24    # SEC facts are re-downloaded at most this often
+  macro:                            # FRED series, highest priority first (FRED_API_KEY in .env)
+    series: [DFF, DGS10, DGS2, VIXCLS, BAMLH0A0HYM2, CPIAUCSL, UNRATE, DFII10, T5YIE]
+    daily_lag_days: 1               # a daily value is known this many days after its date
+    publication_lag_days: {CPIAUCSL: 45, UNRATE: 40}   # fallback when ALFRED has no release dates
+  calendar:                         # earnings dates and market-wide events (FINNHUB_API_KEY in .env)
+    source: finnhub
+    earnings_window_days: 7         # earnings_within_n_days is true up to this many days ahead
+    market_events: static           # static: the list below | fred: CPI/NFP/GDP/PCE from FRED (FRED_API_KEY); FOMC is always the list
+    market_window_days: 7           # market-wide events shown for this many days ahead
+    schedule_lead_days: 30          # a scheduled macro date is known this many days before it happens
+    refresh_hours: 24
+    # TODO: add the 2027 FOMC dates and the 2026/2027 CPI, NFP, GDP and PCE dates from the agencies' published
+    # calendars; none is guessed here. 2026-12-09 is the second day of the Dec 8-9 FOMC meeting.
+    static_events:
+      - {event: FOMC, date: 2026-12-09}
+  options:                          # chains from yfinance (pip install -e .[options]); live only, never in a dry run
+    min_dte: 7                      # nearest expiry at least this far out
+    max_dte: 45                     # put/call ratios use the expiries within this many days
+    risk_free_rate: 0.0             # for the Black-Scholes delta behind the 25-delta skew
+    history_days: 252               # stored daily ATM IV values behind the IV percentile
+    min_history_days: 60            # the percentile stays null until this many days are stored
+    max_age_days: 3                 # NY calendar days: Monday decide accepts Friday's close chain; a holiday weekend can still go stale (unavailable)
+    calls_per_second: 1.0           # yfinance rate limit
+  article_text:                     # full article text for include_article_text; text is wrapped as untrusted content
+    top_k: 3                        # articles per ticker (ranked: ticker in headline, few tags, newest)
+    max_chars: 1500                 # per article after cleaning
+    lookback_hours: 72
+    user_agent: "papertrade-research contact@example.com"   # sent when pages are fetched: put your own contact
+    fetch_timeout_seconds: 10
+    max_fetch_bytes: 2000000
+    calls_per_second: 1.0           # page fetches; pages are fetched live only, never in a dry run
+    respect_robots: true
+    summarizer_provider: null       # a name from providers: summarise each article once (cached) instead of cutting it
+    summarizer_model: null          # required when summarizer_provider is set
+    summary_max_chars: 600
+  web_search:                       # enable_web_search: the model proposes queries, code runs them within these limits
+    provider: tavily                # tavily (TAVILY_API_KEY) | brave (BRAVE_API_KEY) in .env; a missing key skips the step with one warning
+    research_prompt: research_v1    # prompts/research_v1.md, locked like the decision prompts
+    max_queries: 3                  # a longer plan is cut to its first queries
+    results_per_query: 3
+    max_chars_per_result: 1200
+    max_chars_total: 6000           # all results together; the section token cap (token_caps.web_search) applies on top
+    min_content_chars: 200          # a thinner snippet makes the code read the page itself (SSRF guard, robots.txt)
+    daily_budget_usd: 1.0           # searches + research model calls, all strategies, per New York date; over it, queries are skipped
+    cost_per_query_usd: 0.008
+    timeout_seconds: 15
+    # LIVE ONLY: dry-run refuses to start while a strategy has enable_web_search on.
 
 # Optional: copy ONE strategy's fills to the Alpaca paper account, for comparison only.
 # Results are always judged on the shadow ledger.

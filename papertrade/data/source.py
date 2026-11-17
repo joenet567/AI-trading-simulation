@@ -44,6 +44,7 @@ class NewsRecord:
     summary: str = ""
     url: str | None = None
     symbols: tuple[str, ...] = ()
+    content: str = ""  # the full article (HTML), only when asked for with include_content
 
 
 @dataclass(frozen=True)
@@ -72,9 +73,10 @@ class MarketDataSource(Protocol):
         """Unadjusted 1-minute bars with start time in [start, end)."""
 
     def get_news(
-        self, symbols: list[str], start: datetime, end: datetime, limit: int
+        self, symbols: list[str], start: datetime, end: datetime, limit: int, include_content: bool = False
     ) -> list[NewsRecord]:
-        """News tagged with any of ``symbols`` created in [start, end], newest first."""
+        """News tagged with any of ``symbols`` created in [start, end], newest first.
+        ``include_content`` also fills ``NewsRecord.content`` (callers pass it only when True)."""
 
     def get_corporate_actions(
         self, symbols: list[str], start: date, end: date

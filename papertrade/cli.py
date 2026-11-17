@@ -13,6 +13,7 @@ import sys
 import traceback
 from collections.abc import Callable, Sequence
 from datetime import date, datetime, timedelta
+from typing import Any
 
 from .config import ConfigError, Runtime, load_runtime
 from .db import open_db
@@ -62,6 +63,13 @@ def cmd_check(args: argparse.Namespace) -> int:
             print(f"    {st.name}: {llm['provider']} / {llm['model']} / prompt {llm['prompt']} ({llm['prompt_hash'][:12]})")
     print(f"  secrets present : {', '.join(runtime.secrets.names()) or '(none)'}  (values hidden)")
     have = set(runtime.secrets.names())
+    searching = [st.name for st in strategies if st.flags.enable_web_search]
+    if searching:
+        from .data.websearch import KEY_NAMES
+
+        provider = s.extras.web_search.provider
+        state = "key present" if KEY_NAMES[provider] in have else f"{KEY_NAMES[provider]} MISSING: the research step will be skipped"
+        print(f"  web search      : enable_web_search on for {', '.join(searching)}; {provider} ({state}); live only, refused by dry-run")
     if not {"ALPACA_API_KEY", "ALPACA_SECRET_KEY"} <= have:
         print("  note            : Alpaca keys are missing from .env; only `dry-run --synthetic`, `report`, `status` and `replay` will work")
     if "DISCORD_WEBHOOK_URL" not in have:
@@ -146,21 +154,29 @@ def _mirror(runtime: Runtime):
     return Mirror(runtime.settings.mirror.strategy or "", make_trading_client(runtime))
 
 
-def execute_job(runtime: Runtime, job_name: str, now: datetime, trading_date: date | None = None) -> tuple[str, int]:
+def execute_job(
+    runtime: Runtime, job_name: str, now: datetime, trading_date: date | None = None, transport: Any = None
+) -> tuple[str, int]:
     """Run one daily job with a fresh database connection. Returns (summary, errors logged).
 
     Strategies are rebuilt on every run, so a prompt that changed under its version name
-    stops the job here, before anything is decided.
+    stops the job here, before anything is decided. ``transport`` replaces the network for the
+    optional data modules (tests).
     """
     from . import jobs
     from .data.alpaca_source import AlpacaSource
+    from .data.http import default_http
 
     settings = runtime.settings
     strategies = _strategies(runtime)
     notifier = _notifier(runtime)
     conn = open_db(runtime.db_path)
+    http = default_http(conn, transport)
     try:
-        ctx = jobs.Context(settings, conn, AlpacaSource(runtime), strategies, mirror=_mirror(runtime))
+        ctx = jobs.Context(
+            settings, conn, AlpacaSource(runtime), strategies, mirror=_mirror(runtime), secrets=runtime.secrets,
+            http=http,
+        )
         if notifier is not None and settings.reporting.discord_error_alerts:
             ctx.alert = notifier.alert
         if notifier is not None and settings.reporting.discord_daily_report:
@@ -170,6 +186,7 @@ def execute_job(runtime: Runtime, job_name: str, now: datetime, trading_date: da
         result = job(ctx, now, trading_date)
         new_errors = conn.execute("SELECT COUNT(*) FROM errors WHERE id > ?", (errors_before,)).fetchone()[0]
     finally:
+        http.client.close()
         conn.close()
     return str(result), new_errors
 
@@ -391,7 +408,10 @@ def cmd_dry_run(args: argparse.Namespace) -> int:
         from .data.alpaca_source import AlpacaSource
 
         source = AlpacaSource(runtime)
-    run_dry_run(settings, source, db_path, args.days, now, strategies=_strategies(runtime, args.baselines_only))
+    run_dry_run(
+        settings, source, db_path, args.days, now,
+        strategies=_strategies(runtime, args.baselines_only), secrets=runtime.secrets,
+    )
     return 0
 
 

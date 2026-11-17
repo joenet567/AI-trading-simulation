@@ -3,7 +3,8 @@
 A prompt is a markdown file ``prompts/<version>.md`` with three sections::
 
     # System      the system message
-    # User        the user message; must contain {{snapshot}}
+    # User        the user message; must contain {{snapshot}}; may contain {{research}}
+                  (web-search results; without it they are appended after the snapshot)
     # Retry       appended to the user message on the retry; must contain
                   {{previous_response}} and {{error}}
 
@@ -42,7 +43,17 @@ class Prompt:
     user_template: str
     retry_template: str
 
-    def render_user(self, snapshot_text: str) -> str:
+    def render_user(self, snapshot_text: str, research_text: str | None = None) -> str:
+        """The user message. Optional web-search research goes where ``{{research}}`` is, else right
+        after the snapshot; with no research the result is the plain template (v1 prompts unchanged)."""
+        if "{{research}}" in self.user_template:  # one pass: neither text can inject a placeholder into the other
+            template = self.user_template
+            if not research_text:  # drop the placeholder with the blank line before it: no junk gap without research
+                template = re.sub(r"\n*\{\{research\}\}", "", template)
+            values = {"snapshot": snapshot_text, "research": research_text or ""}
+            return re.sub(r"\{\{(snapshot|research)\}\}", lambda m: values[m.group(1)], template)
+        if research_text:
+            snapshot_text = f"{snapshot_text}\n\n{research_text}"
         return self.user_template.replace("{{snapshot}}", snapshot_text)
 
     def render_retry(self, user: str, previous_response: str, error: str) -> str:
@@ -159,7 +170,7 @@ def snapshot_view(snapshot: Snapshot) -> dict[str, Any]:
             out.pop("headlines", None)
         return out
 
-    return {
+    view = {
         "trading_date": data["trading_date"],
         "decision_time": data["decision_time"],
         "universe": data["universe"],
@@ -168,6 +179,10 @@ def snapshot_view(snapshot: Snapshot) -> dict[str, Any]:
         "portfolio": data["portfolio"],
         "constraints": data["constraints"],
     }
+    if data.get("extras"):  # optional data modules; absent unless a flag is on
+        # Sorted at every level like the stored canonical JSON, so a replayed snapshot renders as the live one did.
+        view["extras"] = json.loads(json.dumps(data["extras"], sort_keys=True))
+    return view
 
 
 def render_snapshot(snapshot: Snapshot) -> str:
@@ -187,6 +202,8 @@ def render_snapshot(snapshot: Snapshot) -> str:
         lines.append(f"{compact(symbol)}:{compact(view['tickers'][symbol])}{comma}")
     lines.append("},")
     lines.append(f'"portfolio":{compact(view["portfolio"])},')
+    if "extras" in view:
+        lines.append(f'"extras":{compact(view["extras"])},')
     lines.append(f'"constraints":{compact(view["constraints"])}')
     lines.append("}")
     return "\n".join(lines)

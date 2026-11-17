@@ -20,9 +20,10 @@ import sqlite3
 from collections.abc import Mapping
 from datetime import UTC, date, datetime, timedelta
 from math import fsum
+from typing import Any
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, SerializerFunctionWrapHandler, model_serializer
 
 from .config import CostConfig, FeatureConfig, RiskConfig, Settings, SnapshotFlags
 from .data.ingest import DAILY
@@ -127,6 +128,16 @@ class Snapshot(_Frozen):
     portfolio: PortfolioState
     constraints: Constraints
     last_decision: LastDecision | None = None
+    # Optional data modules: {section: {"_status": "ok"|"unavailable"|"partial", ...compact data}}.
+    # Left out of the JSON when None, so snapshots without extras hash exactly as before.
+    extras: dict[str, Any] | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_empty_extras(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data = handler(self)
+        if data.get("extras") is None:
+            data.pop("extras", None)
+        return data
 
     def canonical_json(self) -> str:
         """Deterministic JSON: sorted keys, no whitespace. This exact string is hashed and stored."""
@@ -346,11 +357,13 @@ def build_snapshot(
     risk: RiskConfig | None = None,
     last_decision: LastDecision | None = None,
     market_block: Mapping[str, TickerFeatures] | None = None,
+    extras: dict[str, Any] | None = None,
 ) -> Snapshot:
     """Build the snapshot a strategy decides on at ``decision_time`` for ``trading_date``.
 
     ``market_block`` may be passed to reuse features already built for the same cutoff and
-    news flag; it must come from :func:`build_market_block`.
+    news flag; it must come from :func:`build_market_block`. ``extras`` comes from
+    :func:`papertrade.data.extras.build_extras` (built for the same cutoff) or is None.
     """
     flags = flags or SnapshotFlags()
     decision_time = floor_seconds(decision_time)
@@ -373,6 +386,7 @@ def build_snapshot(
         portfolio=portfolio,
         constraints=Constraints.from_config(risk or settings.risk, settings.costs),
         last_decision=last_decision,
+        extras=extras,
     )
 
 

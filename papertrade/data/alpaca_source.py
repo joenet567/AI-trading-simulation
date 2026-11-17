@@ -71,6 +71,7 @@ def news_from_alpaca(item: Any) -> NewsRecord:
         summary=item.summary or "",
         url=item.url,
         symbols=tuple(item.symbols or ()),
+        content=getattr(item, "content", None) or "",
     )
 
 
@@ -169,14 +170,16 @@ class AlpacaSource:
         barset = self._stock.get_stock_bars(request)
         return [bar_from_alpaca(bar) for bars in barset.data.values() for bar in bars]
 
-    def get_news(self, symbols: list[str], start: datetime, end: datetime, limit: int) -> list[NewsRecord]:
+    def get_news(
+        self, symbols: list[str], start: datetime, end: datetime, limit: int, include_content: bool = False
+    ) -> list[NewsRecord]:
         request = NewsRequest(
             symbols=",".join(symbols),
             start=to_utc(start),
             end=to_utc(end),
             sort="desc",
             limit=limit,
-            include_content=False,
+            include_content=include_content,
         )
         newsset = self._news.get_news(request)
         return [news_from_alpaca(item) for item in newsset.data.get("news", [])]

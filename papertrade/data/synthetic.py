@@ -100,7 +100,9 @@ class SyntheticSource:
                         bars.append(BarRecord(symbol, ts, price, price, price, price, 5_000.0, price, 50.0))
         return bars
 
-    def get_news(self, symbols: list[str], start: datetime, end: datetime, limit: int) -> list[NewsRecord]:
+    def get_news(
+        self, symbols: list[str], start: datetime, end: datetime, limit: int, include_content: bool = False
+    ) -> list[NewsRecord]:
         items = []
         for day in self.days:
             created = _ny(day, 7, 0)
