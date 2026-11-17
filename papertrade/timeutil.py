@@ -7,7 +7,7 @@ means plain string comparison in SQL orders timestamps correctly. Market wall-cl
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 NY = ZoneInfo("America/New_York")
@@ -31,6 +31,11 @@ def iso(dt: datetime) -> str:
 
 def parse_iso(text: str) -> datetime:
     return datetime.strptime(text, ISO_FMT).replace(tzinfo=UTC)
+
+
+def day_start_utc(day: str, plus_days: int = 0) -> str:
+    """Midnight UTC, ``plus_days`` after the ISO date ``day`` (``available_at`` of date-only data)."""
+    return iso(datetime.fromisoformat(day).replace(tzinfo=UTC) + timedelta(days=plus_days))
 
 
 def utcnow() -> datetime:

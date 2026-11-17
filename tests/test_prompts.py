@@ -96,16 +96,16 @@ def test_even_a_whitespace_change_counts(prompts):
 
 
 def test_a_new_version_must_be_locked_explicitly_and_is_then_pinned(prompts):
-    new = prompts / "trader_v2.md"
+    new = prompts / "trader_v9.md"
     new.write_text((prompts / "trader_v1.md").read_text(encoding="utf-8").replace("over a period of months", "over a period of weeks"), encoding="utf-8")
     with pytest.raises(PromptError, match="lock-prompts"):
-        load_prompt(prompts, "trader_v2")
+        load_prompt(prompts, "trader_v9")
 
-    assert lock_prompts(prompts) == (["trader_v2"], ["analyst_v1", "trader_v1"])
-    v1, v2 = load_prompt(prompts, "trader_v1"), load_prompt(prompts, "trader_v2")
+    assert lock_prompts(prompts) == (["trader_v9"], ["analyst_v1", "analyst_v2", "research_v1", "trader_v1", "trader_v2"])
+    v1, v2 = load_prompt(prompts, "trader_v1"), load_prompt(prompts, "trader_v9")
     assert v1.sha256 != v2.sha256 and "weeks" in v2.system and "weeks" not in v1.system
-    assert lock_prompts(prompts) == ([], ["analyst_v1", "trader_v1", "trader_v2"])  # idempotent
-    assert json.loads((prompts / LOCK_FILE).read_text())["trader_v2"] == v2.sha256
+    assert lock_prompts(prompts) == ([], ["analyst_v1", "analyst_v2", "research_v1", "trader_v1", "trader_v2", "trader_v9"])  # idempotent
+    assert json.loads((prompts / LOCK_FILE).read_text())["trader_v9"] == v2.sha256
 
 
 def test_lock_prompts_never_re_locks_a_changed_prompt(prompts):

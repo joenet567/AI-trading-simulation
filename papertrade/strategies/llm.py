@@ -12,13 +12,14 @@ sent and received is kept in a trace that the pipeline stores with the decision.
 
 from __future__ import annotations
 
+import logging
 from abc import abstractmethod
 from dataclasses import dataclass, field
 from typing import Any
 
 from pydantic import BaseModel
 
-from ..config import LLMAnalystParams, LLMTraderParams, RiskConfig, SnapshotFlags
+from ..config import LLMAnalystParams, LLMTraderParams, RiskConfig, SnapshotFlags, WebSearchNotLive
 from ..features import Snapshot
 from ..llm.prompts import Prompt, render_snapshot
 from ..llm.providers import LLMError, LLMProvider
@@ -32,10 +33,10 @@ from ..llm.schemas import (
     trader_to_proposal,
 )
 from ..redact import redact
+from ..research import MAX_ATTEMPTS, PREVIOUS_RESPONSE_LIMIT, ReplayError, ResearchStep, SearchRecord, render_unavailable
 from .base import Proposal, Strategy
 
-MAX_ATTEMPTS = 2  # the first call plus one retry
-PREVIOUS_RESPONSE_LIMIT = 4000  # characters of a rejected reply echoed back on the retry
+log = logging.getLogger(__name__)
 
 
 @dataclass
@@ -64,6 +65,7 @@ class DecisionTrace:
     prompt_version: str
     prompt_hash: str
     attempts: list[Attempt] = field(default_factory=list)
+    searches: list[SearchRecord] = field(default_factory=list)  # web-search research (flag enable_web_search)
     status: str = "ok"  # 'ok' | 'hold_invalid_output' | 'hold_error'
     parsed_output: dict[str, Any] | None = None
     failure: str | None = None
@@ -109,10 +111,12 @@ class LLMStrategy(Strategy):
         *,
         provider: LLMProvider,
         prompt: Prompt,
+        research: ResearchStep | None = None,
     ) -> None:
         super().__init__(name, flags, risk, params)
         self.provider = provider
         self.prompt = prompt
+        self.research = research  # the web-search step; used when flags.enable_web_search is on
         self._trace: DecisionTrace | None = None
 
     @abstractmethod
@@ -131,11 +135,30 @@ class LLMStrategy(Strategy):
             "prompt_file": self.prompt.filename,
             "prompt_hash": self.prompt.sha256,
         }
+        if self.research is not None and self.flags.enable_web_search:
+            description["llm"]["research"] = self.research.describe()
         return description
 
     def pop_trace(self) -> DecisionTrace | None:
         trace, self._trace = self._trace, None
         return trace
+
+    def _research_text(self, snapshot: Snapshot, trace: DecisionTrace) -> str | None:
+        """Web-search research for the decision prompt; None when the flag is off (the prompt is then unchanged).
+
+        A research step that fails gives an 'unavailable' text, not a hold. The two exceptions are
+        :class:`WebSearchNotLive` (search in a dry run) and :class:`ReplayError`, which are hard errors."""
+        if not snapshot.flags.enable_web_search:
+            return None
+        if self.research is None:
+            return render_unavailable("web search is not set up for this strategy")
+        try:
+            return self.research.run(snapshot, self.provider, trace)
+        except (WebSearchNotLive, ReplayError):
+            raise
+        except Exception as exc:
+            log.warning("%s: the research step failed: %s: %s", self.name, type(exc).__name__, redact(str(exc)))
+            return render_unavailable("the research step failed")
 
     def decide(self, snapshot: Snapshot) -> Proposal:
         trace = DecisionTrace(
@@ -148,7 +171,7 @@ class LLMStrategy(Strategy):
         )
         self._trace = trace
         schema = self.output_schema(snapshot.universe)
-        first_user = self.prompt.render_user(render_snapshot(snapshot))
+        first_user = self.prompt.render_user(render_snapshot(snapshot), self._research_text(snapshot, trace))
         user = first_user
 
         for number in range(1, MAX_ATTEMPTS + 1):

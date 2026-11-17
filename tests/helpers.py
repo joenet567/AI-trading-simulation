@@ -80,8 +80,8 @@ class FakeSource:
         wanted = set(symbols)
         return [b for b in self.minute if b.symbol in wanted and start <= b.ts < end]
 
-    def get_news(self, symbols, start, end, limit):
-        self.calls.append("news")
+    def get_news(self, symbols, start, end, limit, include_content=False):
+        self.calls.append("news+content" if include_content else "news")
         wanted = set(symbols)
         items = [n for n in self.news if wanted & set(n.symbols) and start <= n.created_at <= end]
         return sorted(items, key=lambda n: n.created_at, reverse=True)[:limit]
