@@ -624,7 +624,6 @@ papertrade/
   logging_setup.py timeutil.py
   dashboard/           read-only monitoring page: queries.py, server.py, static/
 docs/USAGE.md          step-by-step guide: setup, running unattended, monitoring, troubleshooting
-docs/superpowers/      design spec and implementation plan for the dashboard Stocks chart
 scripts/setup.py       one-command setup on your own computer
 scripts/backup_db.py   online backup of the SQLite database
 scripts/install_windows_tasks.ps1   Windows Task Scheduler tasks for the scheduler and the backup
