@@ -5,11 +5,94 @@ baseline strategies after trading costs. It uses live US market data and **simul
 only**. It is a scheduled backend with no chat interface. An optional, read-only dashboard
 shows what it is doing.
 
-Public tests so far suggest most LLMs lose money and overtrade, so the aim here is a fair,
-fully logged experiment, not a money-maker.
+The aim is a fair, fully logged experiment, not a money-maker. Every strategy gets the same
+data, the same risk limits and the same trading costs. Every decision is stored so it can be
+replayed and audited.
 
 **Step-by-step instructions for setting up, running and monitoring an experiment are in
 [docs/USAGE.md](docs/USAGE.md).** This README explains how the system works.
+
+## At a glance
+
+**What it is.** A Python package (`papertrade`) that runs a scheduled paper-trading experiment.
+Local or cloud LLMs and simple baseline strategies each manage a simulated $100,000 account on a
+universe of 15 US stocks and ETFs. The experiment compares them after costs.
+No real orders can be placed.
+
+**Architecture**
+
+- **Jobs.** Three jobs run each US trading day on New York time: `decide` (09:00), `settle`
+  (09:35) and `mark` (16:15). Each job is idempotent. A built-in APScheduler service runs them
+  (`papertrade/scheduler.py`, `papertrade/jobs.py`).
+- **Strategies and baselines.** The baselines are buy-and-hold SPY, equal weight, momentum and
+  random agents. Random agents are the null hypothesis. The LLM strategies return target
+  weights (`llm_trader`) or per-ticker scores (`llm_analyst`) as validated JSON.
+- **Point-in-time data.** Features are built only from data that was publicly known before the
+  decision time. This is tested (`tests/test_no_lookahead.py`, `tests/test_golden_snapshots.py`).
+- **Risk engine.** One pure function, `risk.apply_risk`, limits every proposal: position cap,
+  gross exposure, minimum trade, turnover cap, cash limit, stale-data guard and a drawdown kill
+  switch. The limits are in `config.yaml`.
+- **Shadow ledger.** Orders fill in a simulated ledger at the open of the first 1-minute bar
+  after the decision. Spread, slippage and fees apply to every fill (`papertrade/ledger.py`).
+- **Audit and replay.** SQLite stores the snapshot hash, the prompt, the raw model reply, the
+  risk result and every fill. `replay` re-runs any stored decision.
+- **Dashboard.** A read-only local monitoring page that uses the standard library HTTP server
+  and plain JavaScript (`papertrade/dashboard/`).
+- **Safety.** The app refuses to start unless every Alpaca URL is the paper endpoint. Secrets
+  come from `.env` only and are masked in logs. Prompts are pinned by SHA-256 hash.
+
+**Quick start** (Python 3.11 or newer; the full guide is [docs/USAGE.md](docs/USAGE.md))
+
+```bash
+python -m venv .venv && source .venv/bin/activate   # on Windows: .venv\Scripts\activate
+pip install -e ".[dev]"
+pytest                                               # offline: no network, no API keys
+python -m papertrade dry-run --synthetic --days 10   # made-up prices, no keys
+python -m papertrade report --db data/dryrun.sqlite
+```
+
+**Tests.** `pytest` (configured in `pyproject.toml`, `testpaths = ["tests"]`) runs the whole
+suite offline. The tests block sockets, fake the LLM and fake the market data. Install the
+`dev` extra first (`pip install -e ".[dev]"`). A full run on a developer machine ended with
+736 passed and 1 skipped; the test count changes as tests are added.
+
+**Layout**
+
+| Path | Contents |
+| --- | --- |
+| `papertrade/` | The package: jobs, strategies, risk engine, ledger, data adapters, LLM providers, dashboard, CLI |
+| `config.yaml` | All settings. Secrets are never stored here. |
+| `.env.example` | The list of secret variables, all empty. Copy it to `.env`. |
+| `prompts/` | Versioned LLM prompts and `prompts.lock` (SHA-256 per version) |
+| `tests/` | The pytest suite and the golden snapshot file |
+| `docs/USAGE.md` | Step-by-step guide: setup, running unattended, monitoring, troubleshooting |
+| `deploy/systemd/` | systemd service and timer units |
+| `scripts/` | `setup.py` (one-command setup), `backup_db.py`, `install_windows_tasks.ps1` |
+
+**Status.** This repository contains the code and the tooling, not a published result. It
+includes no performance numbers. The experiment is meant to run for 8 to 12 weeks, and the
+test suite runs offline only. See [Not verified against live services](#not-verified-against-live-services).
+
+## Contents
+
+- [At a glance](#at-a-glance)
+- [How it works](#how-it-works)
+- [Hard rules and where they are enforced](#hard-rules-and-where-they-are-enforced)
+- [Quick start](#quick-start)
+- [Configuration](#configuration)
+- [Running unattended](#running-unattended)
+- [Strategies](#strategies) (including [LLM strategies](#llm-strategies) and [Prompt versioning](#prompt-versioning))
+- [Extra data modules](#extra-data-modules)
+- [Risk engine](#risk-engine)
+- [Shadow ledger](#shadow-ledger)
+- [Reports and alerts](#reports-and-alerts)
+- [Dashboard](#dashboard)
+- [Replay and audit](#replay-and-audit)
+- [Dry run](#dry-run)
+- [Project layout](#project-layout)
+- [Decisions](#decisions)
+- [Not verified against live services](#not-verified-against-live-services)
+- [Limitations](#limitations)
 
 ## How it works
 
@@ -173,7 +256,7 @@ plus cash, summing to 1. A strategy sees only its snapshot.
 | `buy_hold` | Buys one symbol (SPY) and holds. The benchmark. |
 | `equal_weight` | Whole universe at equal weight, rebalanced weekly. |
 | `momentum` | Top `top_n` (default 3) by 60-day return at equal weight, rebalanced weekly. |
-| `random` | Each day samples target weights from a Dirichlet over universe + cash and moves a fraction `fraction` of the way there. `seeds: 10` creates `random_s0` to `random_s9`. Draws depend only on (seed, date). |
+| `random` | Each day samples target weights from a Dirichlet over universe + cash and moves a fraction `fraction` of the way there. `seeds: 10` creates `random_s0` to `random_s9`; the shipped `config.yaml` uses `seeds: 50`. Draws depend only on (seed, date). |
 | `llm_trader` | Variant A: the model returns target weights directly. |
 | `llm_analyst` | Variant B: the model returns a score per ticker; code maps scores to weights (positive scores only, weight proportional to score x confidence, capped per ticker, remainder in cash). |
 
@@ -206,8 +289,10 @@ strategy next to each v2-prompt one too, so the prompt and the data are not chan
 ### LLM strategies
 
 A strategy instance is type + provider + model + prompt + flags, so the same prompt can run on
-a local and a cloud model side by side. `config.yaml` ships three disabled examples; set
-`enabled: true` once the provider is reachable.
+a local and a cloud model side by side. `config.yaml` ships four enabled local Ollama
+strategies (`local_trader`, `local_analyst`, `local_trader_9b`, `local_analyst_9b`) and one
+disabled cloud example (`llm_trader_cloud`). The model names are examples: use models you have
+pulled. Set `enabled: true` once a provider is reachable.
 
 ```yaml
 providers:
@@ -216,11 +301,12 @@ providers:
 strategies:
   - {name: llm_trader_local, type: llm_trader, provider: ollama_local, model: "llama3.1:8b", prompt: trader_v1}
   - {name: llm_trader_cloud, type: llm_trader, provider: openai, model: "gpt-4o-mini", prompt: trader_v1}
+# (a condensed example; the full entries are in config.yaml)
 ```
 
 - **Ollama** uses `/api/chat` with the JSON schema in the `format` option (structured outputs)
-  and requests a larger context (`num_ctx`: 16384 by default, 32768 in the shipped `config.yaml`), because Ollama's default context would silently
-  truncate the snapshot.
+  and requests a larger context (`num_ctx`: 16384 by default, 32768 in the shipped
+  `config.yaml`), because Ollama's default context would silently truncate the snapshot.
 - **OpenAI-compatible** covers most cloud APIs and local servers. `structured_output` can be
   `json_schema`, `json_object` or `none`; `max_tokens_field` and `extra_body` cover API
   differences. Put model prices under `pricing` to get a cost estimate per call.
@@ -342,7 +428,7 @@ Prompts must fit the model's context window, so every section has a budget:
 - Each section is cut to its cap, last item first. If the total is still over, items are dropped from the last section in `token_caps` order (the key order is the priority). A section that lost items reads `partial`.
 - One INFO line per snapshot logs the estimate per section and what was dropped.
 - At startup, a strategy with any extras flag on an Ollama provider needs `max_total_tokens + 3000 < num_ctx`. This check does not include the strategy's `max_tokens`.
-- The shipped `num_ctx` is now 32768 for the Ollama providers (it was 24576). A worst-case v2 prompt with every section full (15 tickers, longest headlines, research included) is about 17k tokens, plus `max_tokens` (14000 for the shipped local trader), so all six flags fit without editing the config. The larger window costs more VRAM for local models (a larger KV cache) and slower loading; check your GPU has room, or lower `num_ctx` on a smaller card. The startup check above still ignores `max_tokens`. `tests/test_extras_integration.py` checks both the worst case and a typical snapshot (10 stocks, five snapshot sections, no web search) against the shipped 32768, each with 1500 tokens to spare.
+- The shipped `num_ctx` is 32768 for the Ollama providers. A worst-case v2 prompt with every section full (15 tickers, longest headlines, research included) is about 17k tokens, plus `max_tokens` (14000 for the shipped local trader), so all six flags fit without editing the config. The larger window costs more VRAM for local models (a larger KV cache) and slower loading; check your GPU has room, or lower `num_ctx` on a smaller card. The startup check above still ignores `max_tokens`. `tests/test_extras_integration.py` checks both the worst case and a typical snapshot (10 stocks, five snapshot sections, no web search) against the shipped 32768, each with 1500 tokens to spare.
 
 ### Prompt-injection design
 
@@ -534,11 +620,17 @@ papertrade/
   jobs.py              decide, settle, mark
   reporting.py         metrics and the daily report
   discord.py mirror.py scheduler.py replay.py dryrun.py cli.py
+  redact.py            masks secrets in logs, stored errors and Discord messages
+  logging_setup.py timeutil.py
   dashboard/           read-only monitoring page: queries.py, server.py, static/
 docs/USAGE.md          step-by-step guide: setup, running unattended, monitoring, troubleshooting
+docs/superpowers/      design spec and implementation plan for the dashboard Stocks chart
 scripts/setup.py       one-command setup on your own computer
+scripts/backup_db.py   online backup of the SQLite database
+scripts/install_windows_tasks.ps1   Windows Task Scheduler tasks for the scheduler and the backup
 prompts/               trader_v1.md, analyst_v1.md, trader_v2.md, analyst_v2.md, research_v1.md, prompts.lock
 deploy/systemd/        service and timer units
+requirements.lock      pinned package versions of the environment used
 tests/                 pytest suite; LLM and market data are faked, sockets are blocked
 ```
 
@@ -552,7 +644,7 @@ with no schema version bump, so an existing experiment database keeps working.
 
 ## Decisions
 
-Choices made where the spec left room. All are configurable unless noted.
+Design choices made where the requirements left room. All are configurable unless noted.
 
 **Data and features**
 
@@ -659,8 +751,8 @@ Choices made where the spec left room. All are configurable unless noted.
 42. **Additive tables** (`CREATE TABLE IF NOT EXISTS`), no `SCHEMA_VERSION` bump and no migration.
 43. **Token estimate = `ceil(len(canonical JSON) / 3.5)`.**
 44. **`fit_extras` cuts each section to its cap, then drops items from the last section in `token_caps` order until the total fits.** Sections that lose items read `partial`.
-45. **Default caps:** fundamentals 1200, calendar 600, macro 600, options_sentiment 800, article_text 2500, web_search 1500; total 7000.
-46. **Startup check:** `max_total_tokens + 3000 < num_ctx` for Ollama strategies with any extras flag. It does not include `max_tokens`. The shipped `num_ctx` is now 32768 for the Ollama providers (it was 24576), enough for a worst-case v2 prompt plus the 14000-token reply; the cost is more VRAM for local models.
+45. **Default caps:** see the table under [Token budgeting](#token-budgeting).
+46. **Startup check:** `max_total_tokens + 3000 < num_ctx` for Ollama strategies with any extras flag. It does not include `max_tokens`. The shipped `num_ctx` is 32768 for the Ollama providers, enough for a worst-case v2 prompt plus the 14000-token reply; the cost is more VRAM for local models.
 47. **A builder exception gives an `unavailable` section**: not an `errors` row and not a hold.
 48. **`CachedHttp` caches only 200s**, keyed by a hash of the URL (headers excluded). It retries transport errors, 429 and 5xx with backoff and jitter, honouring `Retry-After` up to `max_wait`; other 4xx are not retried. The rate limiter runs before each attempt. Stored URLs are redacted.
 49. **Extras are rendered with sorted keys**, like the stored canonical JSON, so a replayed snapshot produces the same prompt as the live one.

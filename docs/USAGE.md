@@ -71,7 +71,7 @@ cd AI-trading-simulation
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -e ".[dev]"
-pytest                      # about 460 tests, no network or keys needed; should all pass
+pytest                      # about 740 tests, no network or keys needed; should all pass
 ```
 
 Everything below assumes the virtual environment is active (`source .venv/bin/activate`) and
@@ -127,9 +127,12 @@ Open `config.yaml`. The defaults are the baselines from the spec:
 | `buy_hold_spy` | Buys SPY and holds. The benchmark. Exempt from the 20% cap and the kill switch. |
 | `equal_weight` | Whole universe at equal weight, rebalanced weekly. |
 | `momentum` | Top 3 by 60-day return at equal weight, rebalanced weekly. With the 20% cap it holds 60% and keeps 40% in cash; set `top_n: 5` to be fully invested. |
-| `random` | Ten random agents (`random_s0` to `random_s9`). They are the null hypothesis: what trading this much earns with no information. |
+| `random` | 50 random agents (`random_s0` to `random_s49`; `params: {seeds: 50}`). They are the null hypothesis: what trading this much earns with no information. |
 
-The LLM strategies ship **disabled** with example model names. To turn one on:
+The shipped `config.yaml` enables four local Ollama strategies (`local_trader`, `local_analyst`,
+`local_trader_9b`, `local_analyst_9b`) and ships one cloud example, `llm_trader_cloud`, disabled.
+The model names are examples: change `model:` to a model you have pulled, or set `enabled: false`.
+To add or turn on another LLM strategy:
 
 **Local model with Ollama**
 
@@ -185,9 +188,9 @@ Without `pricing`, cost shows as "not priced" rather than a wrong number.
 example `flags: {include_news: false}` or `flags: {data_delay_days: 5}`. Same model and prompt,
 different inputs.
 
-**More random agents** (recommended): with 10 agents a percentile can only move in steps of
-10, and an LLM lands in the top 10% by luck one time in ten. `params: {seeds: 50}` gives a much
-finer comparison at no cost beyond a few seconds per day. Decide this before you start.
+**Number of random agents**: with 10 agents a percentile can only move in steps of
+10, and an LLM lands in the top 10% by luck one time in ten. The shipped `params: {seeds: 50}`
+gives a much finer comparison at no cost beyond a few seconds per day. Decide this before you start.
 
 Each LLM decision costs one call (two if the reply is invalid). Per strategy that is roughly
 2,000 to 6,000 input tokens and a few hundred output tokens per trading day, or about 60 calls
