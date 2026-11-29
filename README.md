@@ -851,3 +851,7 @@ and mocked transports; none was run against a live service. Worth watching in th
 - **CPI YoY comes from initial releases**, so it differs a little from the revised series.
 - **Multi-class companies:** the share count for P/S may cover only one class.
 - **ETFs are skipped** for fundamentals and earnings.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
